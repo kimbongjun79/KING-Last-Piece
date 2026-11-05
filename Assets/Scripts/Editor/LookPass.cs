@@ -27,7 +27,9 @@ namespace KingLastPiece.EditorTools
         // 7: the gem towers rebuilt with glowing gems (emission map), no crown lights.
         // 8: the board's polished marble gets a scene-specific baked reflection cubemap.
         // 9: moonlight replaces the hall hotspot, the reflection probes dim, and distance fog frames the arena.
-        const int Version = 9;
+        // 10: brighter moonlit pieces and red gem spill; sunset and glowing rectangular fixtures in the classroom.
+        // 11: tune the cool fill hues in the baked hall and refresh its reflection capture.
+        const int Version = 11;
         static readonly string[] NewModels =
         {
             "Black_Gothic_Gem_Tower_v01_with VARCO", "Metal_Filing_Cabinet_v01_with VARCO",
@@ -116,7 +118,7 @@ namespace KingLastPiece.EditorTools
         [MenuItem("KING/Setup/Polish Board Reflections")]
         public static void PolishBoardReflections() => ApplyBoardPolish();
 
-        /// <summary>Refresh tile finish, hall lighting and board probes without rebuilding scene props.</summary>
+        /// <summary>Refresh lighting and board probes without rebuilding scene props.</summary>
         static bool ApplyBoardPolish()
         {
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return false;
@@ -136,10 +138,18 @@ namespace KingLastPiece.EditorTools
                 if (path.EndsWith("NormalMode.unity")) HallLook(board);
                 if (path.EndsWith("EndlessMode.unity"))
                 {
-                    var ambience = Object.FindFirstObjectByType<ClassroomAmbience>();
-                    if (ambience != null)
+                    var old = Object.FindFirstObjectByType<ClassroomAmbience>();
+                    if (old != null)
                     {
-                        ambience.boardSmoothness = 0.58f;
+                        var root = old.gameObject;
+                        var shadowLight = old.shadowLight;
+                        var skybox = old.skybox;
+                        Object.DestroyImmediate(old);   // serialized lighting values would override the new defaults
+                        var ambience = root.AddComponent<ClassroomAmbience>();
+                        ambience.shadowLight = shadowLight;
+                        ambience.skybox = skybox;
+                        ambience.fixtureDiffuser = ClassroomDiffuser();
+                        ambience.Apply();
                         EditorUtility.SetDirty(ambience);
                     }
                 }
@@ -150,7 +160,7 @@ namespace KingLastPiece.EditorTools
             }
             AssetDatabase.SaveAssets();
             if (!string.IsNullOrEmpty(back) && File.Exists(back)) EditorSceneManager.OpenScene(back, OpenSceneMode.Single);
-            Debug.Log("[LookPass] Polished board tile materials and scene reflection probes saved.");
+            Debug.Log("[LookPass] Scene lighting, polished tile materials and reflection probes saved.");
             return true;
         }
 
@@ -291,6 +301,21 @@ namespace KingLastPiece.EditorTools
                 r.sharedMaterial = pick;
                 sq.localRotation = Quaternion.Euler(0f, 90f * rng.Next(4), 0f);
             }
+        }
+
+        const string ClassroomDiffuserPath = "Assets/Materials/Baked/Look/ClassroomFixtureDiffuser.mat";
+
+        static Material ClassroomDiffuser()
+        {
+            var material = AssetDatabase.LoadAssetAtPath<Material>(ClassroomDiffuserPath);
+            if (material != null) return material;
+            Directory.CreateDirectory(Dir);
+            material = new Material(MaterialLib.Emissive(new Color(0.86f, 0.94f, 1f), 3.5f))
+            {
+                name = "ClassroomFixtureDiffuser"
+            };
+            AssetDatabase.CreateAsset(material, ClassroomDiffuserPath);
+            return material;
         }
 
         const string HallProfilePath = "Assets/Settings/HallLook.asset";

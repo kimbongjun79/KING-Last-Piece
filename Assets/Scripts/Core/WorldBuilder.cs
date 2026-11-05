@@ -98,7 +98,8 @@ namespace KingLastPiece
 
         /// <summary>
         /// Normal mode's surroundings: each stone pillar (column, capital, brazier bowl) gives way to a black gothic gem
-        /// tower standing on the hall floor in its place, turned to face the board. The brazier lights stay. Once only.
+        /// tower standing on the hall floor in its place, turned to face the board. Tower gem lights are added by
+        /// HallAmbience after the towers are built. Once only.
         /// </summary>
         public static void GemTowers(Transform arena)
         {

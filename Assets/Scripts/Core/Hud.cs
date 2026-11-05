@@ -271,7 +271,7 @@ namespace KingLastPiece
             GUI.matrix = m;
         }
 
-        /// <summary>2×2 chess tile in a gold frame with a little crown.</summary>
+        /// <summary>King emblem on a plain dark plate with a gold frame.</summary>
         // Generated icons (Resources/UiIcons): the King on the emblem, the flasks under the bars. Without them the HUD
         // draws its own crown and vials.
         static Texture2D kingIcon, flaskIcon;
@@ -296,13 +296,7 @@ namespace KingLastPiece
                 GUI.DrawTexture(r, kingIcon, ScaleMode.ScaleToFit);
                 return;
             }
-            float hw = r.width / 2f, hh = r.height / 2f;
-            var ivory = new Color(0.9f, 0.87f, 0.78f);
-            var onyx = new Color(0.1f, 0.09f, 0.1f);
-            Fill(new Rect(r.x, r.y, hw, hh), ivory);
-            Fill(new Rect(r.x + hw, r.y, hw, hh), onyx);
-            Fill(new Rect(r.x, r.y + hh, hw, hh), onyx);
-            Fill(new Rect(r.x + hw, r.y + hh, hw, hh), ivory);
+            Fill(r, new Color(0.05f, 0.045f, 0.05f));
             // Crown: band + three points + jewel.
             float cw = r.width * 0.62f, cx = r.center.x - cw / 2f, cy = r.center.y + r.height * 0.06f;
             var crown = new Color(1f, 0.82f, 0.35f);

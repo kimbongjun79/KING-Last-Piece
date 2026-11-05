@@ -5,8 +5,8 @@ using UnityEngine.Rendering.Universal;
 namespace KingLastPiece
 {
     /// <summary>
-    /// Light of the dark hall (NormalMode): cool directional moonlight and a subtle rim outline the pieces without
-    /// a stage spotlight reflected in the board. A faint cool light follows the King; blue-gray distance fog
+    /// Cool moonlight and a soft rim reveal both armies without a stage hotspot in the board.
+    /// Dim red lights at the gem towers reach the outer squares; blue-gray distance fog
     /// hides the hall beyond the arena while leaving the attack squares readable.
     /// Added by the look pass (so the scene view shows it) and applied again at start.
     /// </summary>
@@ -14,21 +14,25 @@ namespace KingLastPiece
     public class HallAmbience : MonoBehaviour
     {
         [Header("Moonlight (main light, soft shadows)")]
-        public Color moonColor = new Color(0.5f, 0.63f, 0.86f);
-        public float moonIntensity = 0.65f;
+        public Color moonColor = new Color(0.62f, 0.76f, 1f);
+        public float moonIntensity = 1.1f;
         public Vector3 moonAngles = new Vector3(62f, -28f, 0f);
         [Range(0f, 1f)] public float moonShadowStrength = 0.55f;
 
         [Header("Rim light behind the black army (cold, no shadows)")]
-        public Color rimColor = new Color(0.48f, 0.60f, 0.83f);
-        public float rimIntensity = 120f;
+        public Color rimColor = new Color(0.60f, 0.74f, 0.97f);
+        public float rimIntensity = 155f;
 
         [Header("King's light")]
-        public Color kingColor = new Color(0.68f, 0.78f, 1f);
-        public float kingIntensity = 2.5f, kingRange = 6f, kingHeight = 3.2f;
+        public Color kingColor = new Color(0.75f, 0.86f, 1f);
+        public float kingIntensity = 3.2f, kingRange = 7f, kingHeight = 3.2f;
+
+        [Header("Gem towers (faint red spill at the board edges)")]
+        public Color gemColor = new Color(1f, 0.07f, 0.10f);
+        public float gemIntensity = 3f, gemRange = 10.5f, gemHeight = 5.5f;
 
         [Header("Hall")]
-        public Color ambient = new Color(0.19f, 0.22f, 0.29f);
+        public Color ambient = new Color(0.25f, 0.28f, 0.36f);
         public Color fog = new Color(0.045f, 0.065f, 0.10f);
         public float fogStart = 20f, fogEnd = 43f;
         [Tooltip("Post-processing look of the hall (made by the look pass; built in memory if missing).")]
@@ -83,7 +87,7 @@ namespace KingLastPiece
                 else DestroyImmediate(oldStage.gameObject);
             }
 
-            // From behind the far ranks, low: outlines the black pieces against the dark.
+            // Broad, shadowless fill lifts the far ranks without a warm reflection or a centered spot.
             var rim = Child("Rim Light", LightType.Spot);
             rim.transform.position = new Vector3(0f, 7f, 17f);
             rim.transform.rotation = Quaternion.LookRotation(new Vector3(0f, 1.2f, 0f) - rim.transform.position);
@@ -120,17 +124,30 @@ namespace KingLastPiece
             Look();
         }
 
-        /// <summary>The gems themselves glow now (emission on the tower material): the old point lights at the crowns go.</summary>
+        /// <summary>Reuse one light per tower; the short reach catches nearby edges, not the center 15 units away.</summary>
         void GemLights()
         {
             var pillars = transform.Find("Pillars");
             if (pillars == null) return;
             foreach (Transform pillar in pillars)
             {
-                var old = pillar.Find("Gem Light");
-                if (old == null) continue;
-                if (Application.isPlaying) Destroy(old.gameObject);
-                else DestroyImmediate(old.gameObject);
+                var tower = pillar.Find("Gem Tower");
+                if (tower == null) continue;
+                var t = pillar.Find("Gem Light");
+                var light = t != null ? t.GetComponent<Light>() : null;
+                if (light == null)
+                {
+                    light = t != null ? t.gameObject.AddComponent<Light>() : new GameObject("Gem Light").AddComponent<Light>();
+                }
+                if (light.transform.parent != pillar) light.transform.SetParent(pillar, true);
+                light.transform.SetPositionAndRotation(tower.position + Vector3.up * gemHeight, Quaternion.identity);
+                light.gameObject.SetActive(true);
+                light.enabled = true;
+                light.type = LightType.Point;
+                light.color = gemColor;
+                light.intensity = gemIntensity;
+                light.range = gemRange;
+                light.shadows = LightShadows.None;
             }
         }
 

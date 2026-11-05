@@ -78,8 +78,8 @@ namespace KingLastPiece
             room.localRotation = Quaternion.Euler(0f, RoomYaw, 0f);
             Furniture(Group(root, "Furniture"), prop, dark);
             var ambience = root.gameObject.AddComponent<ClassroomAmbience>();
-            // The shadow light: a directional light from high above (the main light, the only one URP shadows from).
-            var shadowLight = new GameObject("Shadow Light (overhead)").AddComponent<Light>();
+            // The URP main light enters from the windows and gives the chess pieces long sunset shadows.
+            var shadowLight = new GameObject("Sunset (window light)").AddComponent<Light>();
             shadowLight.transform.SetParent(root, false);
             shadowLight.type = LightType.Directional;
             ambience.shadowLight = shadowLight;
@@ -197,8 +197,8 @@ namespace KingLastPiece
             var floor = Box(root, "Floor", new Vector3(0f, floorY - 0.5f, 0f), new Vector3(half * 2f, 1f, half * 2f), MaterialLib.Get(FloorGrey, 0.3f));
             floor.gameObject.AddComponent<BoxCollider>();
 
-            // Ceiling: no lamps — the room is lit by the sun through the windows. It casts no shadow: the overhead shadow
-            // light (see ClassroomAmbience) shines down through it to give the pieces their shadows.
+            // Ceiling panels are dressed as visible emissive rectangles; their local spots light the battlefield.
+            // The ceiling does not block the directional sunset light from the window wall.
             Box(root, "Ceiling", new Vector3(0f, floorY + height + thick / 2f, 0f), new Vector3(half * 2f + thick, thick, half * 2f + thick),
                 MaterialLib.Get(CeilingGrey, 0.1f), shadows: false);
 

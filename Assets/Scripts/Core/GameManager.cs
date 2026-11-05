@@ -117,7 +117,7 @@ namespace KingLastPiece
             var cam = WorldBuilder.SetupCamera();
             Rig = cam.GetComponent<CameraRig>();
             Rig.Init(cam, Player);
-            // Normal mode: the dark hall's light (moon, stage light over the board, glowing gem towers, the King's light).
+            // Normal mode: cool moonlight, a piece-readable fill, the towers' red spill and the King's light.
             if (CurrentMode == Mode.Game) HallAmbience.Ensure(board.transform);
 
             if (GetComponent<Hud>() == null) gameObject.AddComponent<Hud>();
