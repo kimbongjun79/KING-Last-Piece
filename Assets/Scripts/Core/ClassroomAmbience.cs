@@ -39,8 +39,8 @@ namespace KingLastPiece
         public float fogStart = 250f, fogEnd = 1600f;
         [Tooltip("The room is ~360 m across and the trees further out.")]
         public float farClip = 2500f;
-        [Tooltip("Board squares' smoothness here (the hall's polished squares glare in the low sun).")]
-        public float boardSmoothness = 0.28f;
+        [Tooltip("Polished board squares' smoothness under the classroom's low sun.")]
+        public float boardSmoothness = 0.70f;
 
         float savedShadowDistance = -1f;
         static readonly int SmoothnessId = Shader.PropertyToID("_Smoothness");
@@ -104,18 +104,21 @@ namespace KingLastPiece
         }
 
         /// <summary>
-        /// The board's squares (flat, side by side) stop casting shadows on one another (pieces still shade the board),
-        /// and lose some polish (per renderer — the shared materials stay as they are).
+        /// The board's squares stop casting shadows on one another (pieces still shade the board);
+        /// their finish is set per renderer so shared materials keep the hall's polish.
         /// </summary>
         public void CalmTheBoard()
         {
             var board = FindFirstObjectByType<ArenaBoard>();
             if (board == null) return;
+            var squares = board.squares[0] != null ? board.squares[0].parent : null;
+            if (squares == null) return;
             var mpb = new MaterialPropertyBlock();
             foreach (var r in board.GetComponentsInChildren<Renderer>(true))
             {
                 if (r.transform.IsChildOf(transform)) continue;   // the classroom itself
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                if (r.transform.parent != squares) continue;
                 r.GetPropertyBlock(mpb);
                 mpb.SetFloat(SmoothnessId, boardSmoothness);
                 r.SetPropertyBlock(mpb);

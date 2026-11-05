@@ -25,7 +25,8 @@ namespace KingLastPiece.EditorTools
         // 5: placed against the 8×8 board (a play session can leave the static board size at 12), props rebuilt there.
         // 6: the dark hall's light in NormalMode (HallAmbience + its post-processing profile).
         // 7: the gem towers rebuilt with glowing gems (emission map), no crown lights.
-        const int Version = 7;
+        // 8: the board's polished marble gets a scene-specific baked reflection cubemap.
+        const int Version = 8;
         static readonly string[] NewModels =
         {
             "Black_Gothic_Gem_Tower_v01_with VARCO", "Metal_Filing_Cabinet_v01_with VARCO",
@@ -51,8 +52,7 @@ namespace KingLastPiece.EditorTools
             {
                 if (Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode) return;
                 if (EditorPrefs.GetInt(PrefKey, 0) >= Version) return;
-                EditorPrefs.SetInt(PrefKey, Version);
-                Apply();
+                if (ApplyBoardPolish()) EditorPrefs.SetInt(PrefKey, Version);
             };
         }
 
@@ -112,6 +112,97 @@ namespace KingLastPiece.EditorTools
             Debug.Log("[LookPass] Board tiles, gem towers and the classroom dressing written into the scenes.");
         }
 
+        [MenuItem("KING/Setup/Polish Board Reflections")]
+        public static void PolishBoardReflections() => ApplyBoardPolish();
+
+        /// <summary>Refresh only the tile finish and board probes, without rebuilding scene props or user lighting.</summary>
+        static bool ApplyBoardPolish()
+        {
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return false;
+            string back = EditorSceneManager.GetActiveScene().path;
+            BoardSlots.SetSize(8);
+            var (lights, darks) = TileMaterials();
+            if (lights.Count == 0 || darks.Count == 0) return false;
+            const string probeDir = "Assets/Materials/Baked/Reflections";
+            Directory.CreateDirectory(probeDir);
+            AssetDatabase.Refresh();
+            foreach (string path in Scenes)
+            {
+                if (!File.Exists(path)) continue;
+                var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
+                var board = Object.FindFirstObjectByType<ArenaBoard>();
+                if (board == null) return false;
+                if (path.EndsWith("EndlessMode.unity"))
+                {
+                    var ambience = Object.FindFirstObjectByType<ClassroomAmbience>();
+                    if (ambience != null)
+                    {
+                        ambience.boardSmoothness = 0.70f;
+                        EditorUtility.SetDirty(ambience);
+                    }
+                }
+                string cubePath = $"{probeDir}/{Path.GetFileNameWithoutExtension(path)}.exr";
+                if (!BakeBoardProbe(board, cubePath, path.EndsWith("EndlessMode.unity"))) return false;
+                EditorSceneManager.MarkSceneDirty(scene);
+                EditorSceneManager.SaveScene(scene);
+            }
+            AssetDatabase.SaveAssets();
+            if (!string.IsNullOrEmpty(back) && File.Exists(back)) EditorSceneManager.OpenScene(back, OpenSceneMode.Single);
+            Debug.Log("[LookPass] Polished board tile materials and scene reflection probes saved.");
+            return true;
+        }
+
+        static bool BakeBoardProbe(ArenaBoard board, string cubePath, bool endless)
+        {
+            var root = board.transform.Find("Board Reflection Probe");
+            if (root == null)
+            {
+                root = new GameObject("Board Reflection Probe").transform;
+                root.SetParent(board.transform, false);
+            }
+            root.localPosition = new Vector3(0f, 2f, 0f);
+            var probe = root.GetComponent<ReflectionProbe>();
+            if (probe == null) probe = root.gameObject.AddComponent<ReflectionProbe>();
+            float half = endless ? MusouDirector.BoardSize * GameManager.TileSize * 0.5f : GameManager.BoardHalf;
+            probe.size = new Vector3(half * 2f + 2f, 8f, half * 2f + 2f);
+            probe.blendDistance = 0.5f;
+            probe.boxProjection = true;
+            probe.resolution = 128;
+            probe.hdr = true;
+            probe.intensity = 1f;
+            probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Baked;
+            var king = GameObject.Find("WhiteKing");
+            bool kingActive = king != null && king.activeSelf;
+            try
+            {
+                // The King is animated; do not imprint a stationary ghost into the static environment.
+                if (king != null) king.SetActive(false);
+                if (!Lightmapping.BakeReflectionProbe(probe, cubePath))
+                {
+                    Debug.LogError($"[LookPass] Could not bake {cubePath}");
+                    return false;
+                }
+            }
+            finally { if (king != null) king.SetActive(kingActive); }
+            var importer = AssetImporter.GetAtPath(cubePath) as TextureImporter;
+            if (importer != null && (importer.textureShape != TextureImporterShape.TextureCube || importer.sRGBTexture))
+            {
+                importer.textureShape = TextureImporterShape.TextureCube;
+                importer.sRGBTexture = false;   // HDR EXR radiance is already linear.
+                importer.SaveAndReimport();
+            }
+            var cube = AssetDatabase.LoadAssetAtPath<Cubemap>(cubePath);
+            if (cube == null)
+            {
+                Debug.LogError($"[LookPass] Reflection bake is not a cubemap: {cubePath}");
+                return false;
+            }
+            probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Custom;
+            probe.customBakedTexture = cube;
+            EditorUtility.SetDirty(probe);
+            return true;
+        }
+
         /// <summary>Puts a marble set (Assets/Textures/&lt;name&gt;_2K-JPG: colour and normal map) on a piece material.</summary>
         static void Marble(string path, string name)
         {
@@ -155,6 +246,9 @@ namespace KingLastPiece.EditorTools
                     AssetDatabase.CreateAsset(m, path);
                 }
                 else m.CopyPropertiesFromMaterial(light ? lightBase : darkBase);
+                m.SetFloat("_Metallic", 0f);
+                m.SetFloat("_Smoothness", light ? 0.76f : 0.72f);
+                m.SetFloat("_BumpScale", 0.7f);
                 foreach (var prop in new[] { "_BaseMap", "_MainTex" })
                 {
                     m.SetTextureScale(prop, new Vector2(s, s));

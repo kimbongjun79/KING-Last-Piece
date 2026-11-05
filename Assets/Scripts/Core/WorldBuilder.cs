@@ -16,8 +16,8 @@ namespace KingLastPiece
         {
             var root = new GameObject("Arena").transform;
             var board = root.gameObject.AddComponent<ArenaBoard>();
-            var light = MaterialLib.Get(GameManager.LightSquare, 0.35f);
-            var dark = MaterialLib.Get(GameManager.DarkSquare, 0.45f);
+            var light = MaterialLib.Get(GameManager.LightSquare, 0.76f);
+            var dark = MaterialLib.Get(GameManager.DarkSquare, 0.72f);
             var wood = MaterialLib.Get(new Color(0.16f, 0.09f, 0.05f), 0.5f);
             var stone = MaterialLib.Get(new Color(0.16f, 0.16f, 0.18f), 0.15f);
             var floor = MaterialLib.Get(new Color(0.04f, 0.04f, 0.05f), 0.1f);
