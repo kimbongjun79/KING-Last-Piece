@@ -40,7 +40,7 @@ namespace KingLastPiece
         [Tooltip("The room is ~360 m across and the trees further out.")]
         public float farClip = 2500f;
         [Tooltip("Polished board squares' smoothness under the classroom's low sun.")]
-        public float boardSmoothness = 0.70f;
+        public float boardSmoothness = 0.58f;
 
         float savedShadowDistance = -1f;
         static readonly int SmoothnessId = Shader.PropertyToID("_Smoothness");

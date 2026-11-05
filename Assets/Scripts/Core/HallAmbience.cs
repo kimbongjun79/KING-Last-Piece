@@ -5,41 +5,32 @@ using UnityEngine.Rendering.Universal;
 namespace KingLastPiece
 {
     /// <summary>
-    /// Light of the dark hall (NormalMode): a battle fought in the dark. A faint, cold moonlight from high above is the
-    /// main light (soft shadows); a warm spotlight hangs over the board so the fight reads as a lit stage in the dark,
-    /// shading the pieces with its own soft shadows; a cold light low behind the far ranks outlines the black pieces;
-    /// each gem tower glows violet from its crown; a soft warm light follows the King. Almost no ambient, a near-black
-    /// fog swallowing the hall's edges, and a post-processing look (bloom on the glows, a heavy vignette, deeper
-    /// contrast, a soft blur beyond the fight). Added by the look pass (so the scene view shows it) and applied again
-    /// at start.
+    /// Light of the dark hall (NormalMode): cool directional moonlight and a subtle rim outline the pieces without
+    /// a stage spotlight reflected in the board. A faint cool light follows the King; blue-gray distance fog
+    /// hides the hall beyond the arena while leaving the attack squares readable.
+    /// Added by the look pass (so the scene view shows it) and applied again at start.
     /// </summary>
     [ExecuteAlways]
     public class HallAmbience : MonoBehaviour
     {
         [Header("Moonlight (main light, soft shadows)")]
-        public Color moonColor = new Color(0.55f, 0.63f, 0.95f);
-        public float moonIntensity = 1f;
+        public Color moonColor = new Color(0.5f, 0.63f, 0.86f);
+        public float moonIntensity = 0.65f;
         public Vector3 moonAngles = new Vector3(62f, -28f, 0f);
         [Range(0f, 1f)] public float moonShadowStrength = 0.55f;
 
-        [Header("Stage light over the board")]
-        public Color stageColor = new Color(1f, 0.9f, 0.74f);
-        public float stageIntensity = 450f, stageHeight = 16f, stageAngle = 84f;
-        [Range(0f, 1f)] public float stageShadowStrength = 0.8f;
-
         [Header("Rim light behind the black army (cold, no shadows)")]
-        public Color rimColor = new Color(0.62f, 0.72f, 1f);
-        public float rimIntensity = 340f;
-
+        public Color rimColor = new Color(0.48f, 0.60f, 0.83f);
+        public float rimIntensity = 120f;
 
         [Header("King's light")]
-        public Color kingColor = new Color(1f, 0.86f, 0.62f);
-        public float kingIntensity = 7f, kingRange = 7f, kingHeight = 3.2f;
+        public Color kingColor = new Color(0.68f, 0.78f, 1f);
+        public float kingIntensity = 2.5f, kingRange = 6f, kingHeight = 3.2f;
 
         [Header("Hall")]
-        public Color ambient = new Color(0.32f, 0.32f, 0.4f);
-        public Color fog = new Color(0.012f, 0.012f, 0.025f);
-        public float fogStart = 40f, fogEnd = 95f;
+        public Color ambient = new Color(0.19f, 0.22f, 0.29f);
+        public Color fog = new Color(0.045f, 0.065f, 0.10f);
+        public float fogStart = 20f, fogEnd = 43f;
         [Tooltip("Post-processing look of the hall (made by the look pass; built in memory if missing).")]
         public VolumeProfile profile;
 
@@ -84,18 +75,13 @@ namespace KingLastPiece
                 RenderSettings.sun = moon;
             }
 
-            var stage = Child("Stage Light", LightType.Spot);
-            stage.transform.position = new Vector3(0f, stageHeight, 0f);
-            stage.transform.rotation = Quaternion.LookRotation(new Vector3(0f, -stageHeight, 3f));
-            stage.spotAngle = stageAngle;
-            stage.innerSpotAngle = stageAngle * 0.55f;
-            stage.range = stageHeight * 2.5f;
-            stage.color = stageColor;
-            stage.intensity = stageIntensity;
-            stage.shadows = LightShadows.Soft;
-            stage.shadowStrength = stageShadowStrength;
-            stage.shadowBias = 0.6f;
-            stage.shadowNormalBias = 0.8f;
+            // The former warm stage spotlight made a fluorescent-looking hotspot in the polished marble.
+            var oldStage = transform.Find("Stage Light");
+            if (oldStage != null)
+            {
+                if (Application.isPlaying) Destroy(oldStage.gameObject);
+                else DestroyImmediate(oldStage.gameObject);
+            }
 
             // From behind the far ranks, low: outlines the black pieces against the dark.
             var rim = Child("Rim Light", LightType.Spot);
@@ -193,9 +179,9 @@ namespace KingLastPiece
                 return c;
             }
             var bloom = Get<Bloom>();
-            bloom.threshold.Override(0.85f);
-            bloom.intensity.Override(0.9f);
-            bloom.scatter.Override(0.7f);
+            bloom.threshold.Override(1f);
+            bloom.intensity.Override(0.55f);
+            bloom.scatter.Override(0.55f);
             var vignette = Get<Vignette>();
             vignette.intensity.Override(0.42f);
             vignette.smoothness.Override(0.5f);

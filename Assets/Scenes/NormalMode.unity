@@ -15,12 +15,12 @@ RenderSettings:
   m_ObjectHideFlags: 0
   serializedVersion: 10
   m_Fog: 1
-  m_FogColor: {r: 0.012, g: 0.012, b: 0.025, a: 1}
+  m_FogColor: {r: 0.045, g: 0.065, b: 0.1, a: 1}
   m_FogMode: 1
   m_FogDensity: 0.01
-  m_LinearFogStart: 18
-  m_LinearFogEnd: 52
-  m_AmbientSkyColor: {r: 0.06, g: 0.06, b: 0.09, a: 1}
+  m_LinearFogStart: 20
+  m_LinearFogEnd: 43
+  m_AmbientSkyColor: {r: 0.19, g: 0.22, b: 0.29, a: 1}
   m_AmbientEquatorColor: {r: 0.114, g: 0.125, b: 0.133, a: 1}
   m_AmbientGroundColor: {r: 0.047, g: 0.043, b: 0.035, a: 1}
   m_AmbientIntensity: 1
@@ -411,7 +411,6 @@ Transform:
   - {fileID: 1686532233}
   - {fileID: 1058926166}
   - {fileID: 1468531184}
-  - {fileID: 1378078826}
   - {fileID: 1054925395}
   - {fileID: 857343593}
   - {fileID: 526283849}
@@ -430,25 +429,20 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 876f79aa3dd44503ac8a535fceecc983, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::KingLastPiece.HallAmbience
-  moonColor: {r: 0.55, g: 0.63, b: 0.95, a: 1}
-  moonIntensity: 1
+  moonColor: {r: 0.5, g: 0.63, b: 0.86, a: 1}
+  moonIntensity: 0.65
   moonAngles: {x: 62, y: -28, z: 0}
   moonShadowStrength: 0.55
-  stageColor: {r: 1, g: 0.9, b: 0.74, a: 1}
-  stageIntensity: 450
-  stageHeight: 16
-  stageAngle: 84
-  stageShadowStrength: 0.8
-  rimColor: {r: 0.62, g: 0.72, b: 1, a: 1}
-  rimIntensity: 340
-  kingColor: {r: 1, g: 0.86, b: 0.62, a: 1}
-  kingIntensity: 7
-  kingRange: 7
+  rimColor: {r: 0.48, g: 0.6, b: 0.83, a: 1}
+  rimIntensity: 120
+  kingColor: {r: 0.68, g: 0.78, b: 1, a: 1}
+  kingIntensity: 2.5
+  kingRange: 6
   kingHeight: 3.2
-  ambient: {r: 0.32, g: 0.32, b: 0.4, a: 1}
-  fog: {r: 0.012, g: 0.012, b: 0.025, a: 1}
-  fogStart: 40
-  fogEnd: 95
+  ambient: {r: 0.19, g: 0.22, b: 0.29, a: 1}
+  fog: {r: 0.045, g: 0.065, b: 0.1, a: 1}
+  fogStart: 20
+  fogEnd: 43
   profile: {fileID: 11400000, guid: d0b4a70b9e2d0994086c03df2a7637d9, type: 2}
 --- !u!1 &122639679
 GameObject:
@@ -1563,7 +1557,7 @@ Camera:
   m_Enabled: 1
   serializedVersion: 2
   m_ClearFlags: 2
-  m_BackGroundColor: {r: 0.012, g: 0.012, b: 0.025, a: 1}
+  m_BackGroundColor: {r: 0.045, g: 0.065, b: 0.1, a: 1}
   m_projectionMatrixMode: 1
   m_GateFitMode: 2
   m_FOVAxisMode: 0
@@ -2132,8 +2126,8 @@ Light:
   m_Enabled: 1
   serializedVersion: 12
   m_Type: 1
-  m_Color: {r: 0.55, g: 0.63, b: 0.95, a: 1}
-  m_Intensity: 0.35
+  m_Color: {r: 0.5, g: 0.63, b: 0.86, a: 1}
+  m_Intensity: 0.65
   m_Range: 10
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
@@ -2993,8 +2987,8 @@ Light:
   m_Enabled: 1
   serializedVersion: 12
   m_Type: 0
-  m_Color: {r: 0.62, g: 0.72, b: 1, a: 1}
-  m_Intensity: 240
+  m_Color: {r: 0.48, g: 0.6, b: 0.83, a: 1}
+  m_Intensity: 120
   m_Range: 40
   m_SpotAngle: 95
   m_InnerSpotAngle: 50
@@ -3825,13 +3819,13 @@ ReflectionProbe:
   m_CullingMask:
     serializedVersion: 2
     m_Bits: 4294967295
-  m_IntensityMultiplier: 1
+  m_IntensityMultiplier: 0.42
   m_BlendDistance: 0.5
   m_HDR: 1
   m_BoxProjection: 1
   m_RenderDynamicObjects: 0
   m_UseOcclusionCulling: 1
-  m_Importance: 1
+  m_Importance: 2
   m_CustomBakedTexture: {fileID: 8900000, guid: 18a3086240ec90942a1e6d08cb0bd08a, type: 3}
 --- !u!1 &629436733
 GameObject:
@@ -5853,9 +5847,9 @@ Light:
   m_Enabled: 1
   serializedVersion: 12
   m_Type: 2
-  m_Color: {r: 1, g: 0.86, b: 0.62, a: 1}
-  m_Intensity: 7
-  m_Range: 7
+  m_Color: {r: 0.68, g: 0.78, b: 1, a: 1}
+  m_Intensity: 2.5
+  m_Range: 6
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
   m_CookieSize2D: {x: 0.5, y: 0.5}
@@ -7232,103 +7226,6 @@ Transform:
   - {fileID: 173913835}
   m_Father: {fileID: 1862673339}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!1 &1378078825
-GameObject:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 1378078826}
-  - component: {fileID: 1378078827}
-  m_Layer: 0
-  m_Name: Stage Light
-  m_TagString: Untagged
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 1
---- !u!4 &1378078826
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1378078825}
-  serializedVersion: 2
-  m_LocalRotation: {x: 0.6386359, y: -0, z: -0, w: 0.7695091}
-  m_LocalPosition: {x: 0, y: 16, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children: []
-  m_Father: {fileID: 98733184}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!108 &1378078827
-Light:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1378078825}
-  m_Enabled: 1
-  serializedVersion: 12
-  m_Type: 0
-  m_Color: {r: 1, g: 0.9, b: 0.74, a: 1}
-  m_Intensity: 220
-  m_Range: 40
-  m_SpotAngle: 72
-  m_InnerSpotAngle: 39.600002
-  m_CookieSize2D: {x: 0.5, y: 0.5}
-  m_Shadows:
-    m_Type: 2
-    m_Resolution: -1
-    m_CustomResolution: -1
-    m_Strength: 0.8
-    m_Bias: 0.6
-    m_NormalBias: 0.8
-    m_NearPlane: 0.2
-    m_CullingMatrixOverride:
-      e00: 1
-      e01: 0
-      e02: 0
-      e03: 0
-      e10: 0
-      e11: 1
-      e12: 0
-      e13: 0
-      e20: 0
-      e21: 0
-      e22: 1
-      e23: 0
-      e30: 0
-      e31: 0
-      e32: 0
-      e33: 1
-    m_UseCullingMatrixOverride: 0
-  m_Cookie: {fileID: 0}
-  m_DrawHalo: 0
-  m_Flare: {fileID: 0}
-  m_RenderMode: 0
-  m_CullingMask:
-    serializedVersion: 2
-    m_Bits: 4294967295
-  m_RenderingLayerMask: 1
-  m_Lightmapping: 4
-  m_LightShadowCasterMode: 0
-  m_AreaSize: {x: 1, y: 1}
-  m_BounceIntensity: 1
-  m_ColorTemperature: 6570
-  m_UseColorTemperature: 0
-  m_BoundingSphereOverride: {x: 0, y: 0, z: 0, w: 0}
-  m_UseBoundingSphereOverride: 0
-  m_UseViewFrustumForShadowCasterCull: 1
-  m_ForceVisible: 0
-  m_ShadowRadius: 0
-  m_ShadowAngle: 0
-  m_LightUnit: 1
-  m_LuxAtDistance: 1
-  m_EnableSpotReflector: 1
 --- !u!1 &1379572308
 GameObject:
   m_ObjectHideFlags: 0

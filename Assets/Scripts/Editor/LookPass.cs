@@ -26,7 +26,8 @@ namespace KingLastPiece.EditorTools
         // 6: the dark hall's light in NormalMode (HallAmbience + its post-processing profile).
         // 7: the gem towers rebuilt with glowing gems (emission map), no crown lights.
         // 8: the board's polished marble gets a scene-specific baked reflection cubemap.
-        const int Version = 8;
+        // 9: moonlight replaces the hall hotspot, the reflection probes dim, and distance fog frames the arena.
+        const int Version = 9;
         static readonly string[] NewModels =
         {
             "Black_Gothic_Gem_Tower_v01_with VARCO", "Metal_Filing_Cabinet_v01_with VARCO",
@@ -115,7 +116,7 @@ namespace KingLastPiece.EditorTools
         [MenuItem("KING/Setup/Polish Board Reflections")]
         public static void PolishBoardReflections() => ApplyBoardPolish();
 
-        /// <summary>Refresh only the tile finish and board probes, without rebuilding scene props or user lighting.</summary>
+        /// <summary>Refresh tile finish, hall lighting and board probes without rebuilding scene props.</summary>
         static bool ApplyBoardPolish()
         {
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return false;
@@ -132,12 +133,13 @@ namespace KingLastPiece.EditorTools
                 var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Single);
                 var board = Object.FindFirstObjectByType<ArenaBoard>();
                 if (board == null) return false;
+                if (path.EndsWith("NormalMode.unity")) HallLook(board);
                 if (path.EndsWith("EndlessMode.unity"))
                 {
                     var ambience = Object.FindFirstObjectByType<ClassroomAmbience>();
                     if (ambience != null)
                     {
-                        ambience.boardSmoothness = 0.70f;
+                        ambience.boardSmoothness = 0.58f;
                         EditorUtility.SetDirty(ambience);
                     }
                 }
@@ -169,7 +171,8 @@ namespace KingLastPiece.EditorTools
             probe.boxProjection = true;
             probe.resolution = 128;
             probe.hdr = true;
-            probe.intensity = 1f;
+            probe.intensity = endless ? 0.35f : 0.42f;
+            probe.importance = 2;
             probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Baked;
             var king = GameObject.Find("WhiteKing");
             bool kingActive = king != null && king.activeSelf;
@@ -247,7 +250,7 @@ namespace KingLastPiece.EditorTools
                 }
                 else m.CopyPropertiesFromMaterial(light ? lightBase : darkBase);
                 m.SetFloat("_Metallic", 0f);
-                m.SetFloat("_Smoothness", light ? 0.76f : 0.72f);
+                m.SetFloat("_Smoothness", light ? 0.70f : 0.68f);
                 m.SetFloat("_BumpScale", 0.7f);
                 foreach (var prop in new[] { "_BaseMap", "_MainTex" })
                 {

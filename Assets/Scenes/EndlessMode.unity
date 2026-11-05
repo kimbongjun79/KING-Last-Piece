@@ -399,7 +399,7 @@ MonoBehaviour:
   fogStart: 250
   fogEnd: 1600
   farClip: 2500
-  boardSmoothness: 0.7
+  boardSmoothness: 0.58
 --- !u!1 &7759459
 GameObject:
   m_ObjectHideFlags: 0
@@ -50288,13 +50288,13 @@ ReflectionProbe:
   m_CullingMask:
     serializedVersion: 2
     m_Bits: 4294967295
-  m_IntensityMultiplier: 1
+  m_IntensityMultiplier: 0.35
   m_BlendDistance: 0.5
   m_HDR: 1
   m_BoxProjection: 1
   m_RenderDynamicObjects: 0
   m_UseOcclusionCulling: 1
-  m_Importance: 1
+  m_Importance: 2
   m_CustomBakedTexture: {fileID: 8900000, guid: bacf63ae91cb1a04883402b5b4c3de5c, type: 3}
 --- !u!1 &1332170055
 GameObject:
