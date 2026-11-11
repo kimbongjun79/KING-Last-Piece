@@ -13,7 +13,8 @@ namespace KingLastPiece
     /// <item><see cref="Musou"/> ("endless_best"): ranked by the time survived, then by the pieces taken —
     /// <c>10^11 + seconds × 100000 + kills</c>.</item>
     /// <item><see cref="Normal"/> ("normal_best"): ranked by the fewest deaths, then by the shorter clear time —
-    /// <c>(999 − deaths) × 100000 + (99999 − seconds)</c>.</item>
+    /// <c>max(100000, (999 − deaths) × 100000 + (99999 − seconds))</c>. Unfinished challenges rank below all clears:
+    /// <c>round × 1000 + min(kills, 999)</c>.</item>
     /// </list>
     /// Both scores are higher-is-better: each leaderboard must exist in the project's UGS dashboard sorted high to low,
     /// keeping each player's best. Without a linked project or a connection everything here just reports itself
@@ -32,8 +33,11 @@ namespace KingLastPiece
         /// </summary>
         const long MusouBase = 100000000000L;
 
+        /// <summary>Default policy: set false to leave normal unfinished runs unsubmitted.</summary>
+        public static readonly bool SubmitNormalChallenges = true;
+
         public static readonly OnlineBoard Normal = new OnlineBoard("normal_best",
-            (deaths, seconds) => (999L - Mathf.Clamp(deaths, 0, 999)) * 100000L + (99999L - Mathf.Clamp(Mathf.RoundToInt(seconds), 0, 99999)),
+            (deaths, seconds) => System.Math.Max(100000L, (999L - Mathf.Clamp(deaths, 0, 999)) * 100000L + (99999L - Mathf.Clamp(Mathf.RoundToInt(seconds), 0, 99999))),
             score => 999 - (int)(score / 100000d), score => 99999f - (float)(score % 100000d));
 
         /// <summary>The ranking of a mode: the 무쌍 mode's, or the normal mode's.</summary>
@@ -51,6 +55,8 @@ namespace KingLastPiece
             public int value;
             public float time;
             public bool mine;
+            public bool challenge;
+            public int round, kills;
         }
 
         public readonly string LeaderboardId;
@@ -104,6 +110,9 @@ namespace KingLastPiece
         Entry ToEntry(Unity.Services.Leaderboards.Models.LeaderboardEntry e, string me) => new Entry
         {
             rank = e.Rank + 1, name = Clean(e.PlayerName), value = valueOf(e.Score), time = timeOf(e.Score), mine = e.PlayerId == me,
+            challenge = LeaderboardId == "normal_best" && e.Score < 100000d,
+            round = LeaderboardId == "normal_best" && e.Score < 100000d ? (int)(e.Score / 1000d) : 0,
+            kills = LeaderboardId == "normal_best" && e.Score < 100000d ? (int)(e.Score % 1000d) : 0,
         };
 
         /// <summary>Loads the top 10 and this player's own entry (at most every 20 s unless forced).</summary>
@@ -140,8 +149,8 @@ namespace KingLastPiece
         }
 
         /// <summary>
-        /// Sends a finished run under <paramref name="nickname"/>: <paramref name="value"/> is the level reached (무쌍) or
-        /// the deaths (normal). True when it reached the server.
+        /// Sends a run under <paramref name="nickname"/>: <paramref name="value"/> is captures (무쌍) or deaths (normal).
+        /// Normal metadata marks unfinished challenges and supplies their round and captures. True when sent.
         /// </summary>
         public async Task<bool> Submit(string nickname, int value, float seconds, Dictionary<string, object> metadata)
         {
@@ -151,7 +160,11 @@ namespace KingLastPiece
                 nickname = Sanitize(nickname);
                 if (nickname.Length > 0 && Clean(AuthenticationService.Instance.PlayerName) != nickname)
                     await AuthenticationService.Instance.UpdatePlayerNameAsync(nickname);
-                await LeaderboardsService.Instance.AddPlayerScoreAsync(LeaderboardId, pack(value, seconds),
+                long score = pack(value, seconds);
+                if (LeaderboardId == "normal_best" && metadata.TryGetValue("cleared", out var cleared) && cleared is bool won && !won)
+                    score = Mathf.Clamp(System.Convert.ToInt32(metadata["round"]), 1, 10) * 1000L
+                        + Mathf.Clamp(System.Convert.ToInt32(metadata["kills"]), 0, 999);
+                await LeaderboardsService.Instance.AddPlayerScoreAsync(LeaderboardId, score,
                     new AddPlayerScoreOptions { Metadata = metadata });
                 loadedAt = -100f;   // the title reloads the ranking
                 return true;

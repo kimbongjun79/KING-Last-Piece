@@ -313,7 +313,7 @@ namespace KingLastPiece
             player.InfiniteStamina = false;
             for (int i = 0; i < 400 && player.Stamina >= 1f; i++)
             {
-                if (player.CurrentAttack == null) player.Press(PlayerController.Buffered.Heavy);
+                if (player.CurrentAttack == null && !player.IsCharging) player.Press(PlayerController.Buffered.Heavy);
                 yield return null;
             }
             player.Press(PlayerController.Buffered.Light);

@@ -346,9 +346,9 @@ namespace KingLastPiece
                 stats.Append($"DarkPattern\t{run.type}\tT{run.tier}\tshot={shot}\t{log}\n");
             }
 
-            // The Dark II queen: Royal Star, Checkmate, the rain of squares, the Purge from off the board.
-            string[] names = { "Star", "Checkmate", "Rain", "Purge" };
-            for (int k = 0; k < 4; k++)
+            // The Dark II queen: each of her patterns (QueenEnemy.DebugSpecial order).
+            string[] names = { "Check", "Chase", "Rain", "Purge", "Sweep", "Fork", "Checkmate" };
+            for (int k = 0; k < names.Length; k++)
             {
                 game.ClearEnemies();
                 game.Player.ReturnToStart(GameManager.SquareToWorld("d3"), 0f);
@@ -526,7 +526,7 @@ namespace KingLastPiece
             foreach (var o in game.Offers)
             {
                 offered.Append($"[{o.GradeName}] {o.name} (");
-                foreach (var fx in o.effects) offered.Append($"{Upgrades.Def(fx.kind).title}{fx.steps:+0;-0} ");
+                foreach (var fx in o.effects) offered.Append($"{Upgrades.Def(fx.kind).title}{fx.amount:+0.###;-0.###} ");
                 offered.Append("); ");
             }
             stats.Append($"Offers\t{offered}\n");
@@ -548,16 +548,21 @@ namespace KingLastPiece
                          $"def {before.defense}->{after.defense}\tflasks {before.maxFlasks}->{after.maxFlasks}\trolls {before.maxDodges}->{after.maxDodges}\n");
             yield return Frames(30);
 
-            // Heavy attacks need their whole stamina cost: two back to back, the second must be refused.
+            // The charged heavy drains stamina while held and needs enough for its minimum charge to start: full charges
+            // back to back, until one is refused.
             var p = game.Player;
             var heavyLog = new StringBuilder();
             for (int i = 0; i < 3; i++)
             {
                 float before2 = p.Stamina;
+                p.DebugHeavyHeld = true;
                 p.Press(PlayerController.Buffered.Heavy);
                 yield return Frames(2);
-                bool started = p.IsAttacking;
-                heavyLog.Append($"[{before2:0}/{p.HeavyAttackCost:0} → {(started ? "heavy" : "refused")}] ");
+                bool started = p.IsCharging;
+                for (int f = 0; f < 120 && p.IsCharging && p.Stamina > 0f; f++) yield return null;
+                p.DebugHeavyHeld = false;
+                for (int f = 0; f < 10 && p.IsCharging; f++) yield return null;
+                heavyLog.Append($"[{before2:0}/{p.HeavyStartCost:0} → {(started ? $"charged, {p.Stamina:0} left" : "refused")}] ");
                 for (int f = 0; f < 120 && p.IsAttacking; f++) yield return null;
                 yield return Frames(30);   // the buffer window runs out before the next press
             }

@@ -10,9 +10,15 @@ namespace KingLastPiece
     [DefaultExecutionOrder(100)]
     public class GameManager : MonoBehaviour
     {
-        public enum GameState { Title, Playing, WaveClear, Upgrade, Dead, Victory }
+        public enum GameState { Title, Playing, WaveClear, Upgrade, Dead, Victory, RecordEntry }
 
-        public const float TileSize = 2f;
+        /// <summary>Width of one board square: 2 m, times the sheet's board scale in the normal and 무쌍 modes (set when a
+        /// scene starts). The board is baked at 2 m; <see cref="ArenaBoard.FitTiles"/> refits it at start.</summary>
+        public static float TileSize { get; private set; } = BaseTileSize;
+        public const float BaseTileSize = 2f;
+        /// <summary>The square width a mode plays on: the normal and 무쌍 boards share the sheet's scale (the training ground keeps the base size).</summary>
+        public static float TileSizeFor(Mode mode) =>
+            BaseTileSize * (mode == Mode.Game || mode == Mode.Endless ? Mathf.Max(0.5f, Balance.D.world.normalBoardScale) : 1f);
         /// <summary>Half the board's width (8 m for the 8×8 board; the endless board grows a ring every 20 rounds).</summary>
         public static float BoardHalf => BoardSlots.Size * TileSize * 0.5f;
         public static float PlayableHalf => BoardHalf - 0.7f;
@@ -37,11 +43,12 @@ namespace KingLastPiece
         public int Deaths { get; private set; }
         public float RunTime { get; private set; }
 
-        /// <summary>Game: the classic ten rounds (scene NormalMode). Endless: endless rounds with upgrades (scene EndlessMode).</summary>
-        public enum Mode { Game, Practice, Effects, Endless }
+        /// <summary>Game: the classic ten rounds (scene NormalMode). Endless: endless rounds with upgrades (scene EndlessMode).
+        /// Practice: the training ground. The values are serialized in the scenes (2 was the removed effects lab).</summary>
+        public enum Mode { Game = 0, Practice = 1, Endless = 3 }
 
-        /// <summary>Endless mode: the round number (1-based).</summary>
-        public int Round => IsEndless && Director != null ? 1 + Mathf.FloorToInt(Director.Minutes * 4f / 3f) : WaveIndex + 1;
+        /// <summary>Endless mode: the round number (1-based; two a minute over the 20-minute run).</summary>
+        public int Round => IsEndless && Director != null ? 1 + Mathf.FloorToInt(Director.Minutes * 2f) : WaveIndex + 1;
         public bool IsEndless => CurrentMode == Mode.Endless;
         /// <summary>Round-end items on offer, and the one chosen this time (endless mode).</summary>
         public readonly List<Item> Offers = new List<Item>();
@@ -57,6 +64,8 @@ namespace KingLastPiece
 
         /// <summary>Set before the GameManager is created to boot into a different mode (e.g. the Attack Lab).</summary>
         public static Mode StartMode = Mode.Game;
+        public static bool TutorialRequested;
+        public bool IsTutorial => CurrentMode == Mode.Practice && PracticeArena.Instance != null && PracticeArena.Instance.IsTutorial;
         public Mode CurrentMode { get; private set; }
         public bool HitStopEnabled { get; set; } = true;
 
@@ -64,7 +73,10 @@ namespace KingLastPiece
         {
             public Vector3 position;
             public float amount, time;
-            public bool crit;
+            /// <summary>0 normal, 1 crit, 2+ crit with extra crits (1 + extra crits).</summary>
+            public int critTier;
+            public DamageKind kind;
+            public bool crit => critTier > 0;
         }
 
         public readonly List<DamagePopup> Popups = new List<DamagePopup>();
@@ -94,6 +106,7 @@ namespace KingLastPiece
 
             CurrentMode = StartMode != Mode.Game ? StartMode : sceneMode;
             StartMode = Mode.Game;
+            TileSize = TileSizeFor(CurrentMode);
 
             // The world is baked into the scene (KING ▸ Setup ▸ Bake World Into Scenes); anything missing is built here.
             board = FindFirstObjectByType<ArenaBoard>();
@@ -106,6 +119,7 @@ namespace KingLastPiece
             // Normal mode: gem towers stand around the hall in place of the stone pillars.
             if (CurrentMode == Mode.Game) WorldBuilder.GemTowers(board.transform);
             BoardSlots.SetSize(8);   // static: a previous endless run may have grown it
+            board.FitTiles();        // the baked squares sit 2 m apart; the normal mode's board is scaled up
             BoardFx.Register(board.Grid);
 
             Player = FindFirstObjectByType<PlayerController>();
@@ -121,8 +135,8 @@ namespace KingLastPiece
             if (CurrentMode == Mode.Game) HallAmbience.Ensure(board.transform);
 
             if (GetComponent<Hud>() == null) gameObject.AddComponent<Hud>();
+            titleChoice = IsEndless ? 1 : 0;   // this scene's own mode (the field: the setter would reload a scene)
             EnterState(UsesRounds ? GameState.Title : GameState.Playing);
-            TitleChoice = IsEndless ? 1 : 0;
             // Picked on the other scene's title: start right away instead of showing this title again.
             skipTitle = UsesRounds && startFromMenu;
             startFromMenu = false;
@@ -133,23 +147,40 @@ namespace KingLastPiece
 
         void OnDestroy()
         {
-            if (Instance == this) Instance = null;
+            if (Instance == this) { Instance = null; TileSize = BaseTileSize; }   // edit-time bakes work at the base size
             Time.timeScale = 1f;
         }
 
         // ---------------------------------------------------------------- flow
 
+        TitleTableau tableau;
+
         void EnterState(GameState s)
         {
             State = s;
             StateTime = 0f;
+            if (s == GameState.Dead) DeathFocus = 0;
             bool lockCursor = s == GameState.Playing && !Paused;
             Cursor.lockState = lockCursor ? CursorLockMode.Locked : CursorLockMode.None;
             Cursor.visible = !lockCursor;
+
+            // Normal mode's title backdrop: a checkmate scene around the White King, gone once a run starts. The 무쌍 mode's
+            // title is its own scene as it stands (the chess club).
+            if (s == GameState.Title && !IsEndless && tableau == null && Player != null)
+            {
+                TitleTableau.Show(Player.transform);
+                tableau = FindFirstObjectByType<TitleTableau>();
+            }
+            else if (s != GameState.Title && tableau != null)
+            {
+                Destroy(tableau.gameObject);
+                tableau = null;
+            }
         }
 
         void StartWave(int index)
         {
+            Balance.Reload();   // pick up edits to the balance sheet before the round's pieces are made
             // A new run (from the title or a debug jump) starts its record afresh; retrying a round after a death keeps the
             // deaths and the time (the normal mode's ranking counts them).
             if (index == 0 && State != GameState.WaveClear && State != GameState.Dead)
@@ -257,12 +288,15 @@ namespace KingLastPiece
         public MusouDirector Director { get; private set; }
 
         /// <summary>
-        /// A new 무쌍 run: the King from scratch (weak stats, no items) in the middle of the 12×12 board, and the
-        /// director starts the clock.
+        /// A new 무쌍 run: the King from scratch (weak stats plus the king upgrades bought on the title, no items) in the
+        /// middle of the 12×12 board, and the director starts the clock.
         /// </summary>
         void StartMusou()
         {
-            Player.Stats = PlayerStats.EndlessStart();
+            Player.Stats = MetaProgress.Apply(PlayerStats.EndlessStart());
+            CoinsEarned = 0;
+            chestsOpened = 0;
+            RerollsLeft = MetaProgress.RerollsPerRun;
             if (BoardSlots.Size != MusouDirector.BoardSize) board.Resize(MusouDirector.BoardSize);
             Player.ResetForWave(BoardSlots.Center(new Vector2Int(BoardSlots.Size / 2, BoardSlots.Size / 2 - 3)), 0f);
             Rig.Snap();
@@ -285,7 +319,7 @@ namespace KingLastPiece
             else if (Director.PendingLevels > 0)
             {
                 Director.PendingLevels--;
-                // A fifth of the health back and full stamina (flasks come only from items).
+                // Health and stamina back to full (flasks come only from items).
                 Player.OnLevelUp();
                 EnterUpgrade(boss: false);
             }
@@ -330,12 +364,39 @@ namespace KingLastPiece
                 SpawnEmpowered(summons[i].type, summons[i].tier, BoardSlots.Center(free[i]));
         }
 
-        /// <summary>How many cards must be chosen before the confirm button unlocks (one item).</summary>
+        /// <summary>How many cards must be chosen before the confirm button unlocks (one item; two from a boss chest).</summary>
         public int PicksNeeded => Mathf.Min(bossPick ? Upgrades.BossPicks : Upgrades.Picks, Offers.Count);
-        bool bossPick;   // after a boss round: five items offered, two kept
+        bool bossPick;   // a boss chest: five items offered, two kept
+        bool keystoneLead;   // this offer leads with a keystone card (the run's first boss chest); a reroll keeps that
+        int chestsOpened;   // boss chests this run (the first one leads with a keystone card)
         public bool CanConfirmUpgrades => State == GameState.Upgrade && upgradeDoneAt < 0f && Picked.Count == PicksNeeded;
         /// <summary>The cursor index of the confirm button (after the cards).</summary>
         public int ConfirmSlot => Offers.Count;
+        /// <summary>The cursor index of the reroll button (after confirm; only while the run has rerolls at all).</summary>
+        public int RerollSlot => Offers.Count + 1;
+
+        /// <summary>무쌍: item-card rerolls left this run (킹 강화 ▸ 리롤 gives 0–3 at the start).</summary>
+        public int RerollsLeft { get; private set; }
+        /// <summary>The reroll button is shown (the run started with rerolls).</summary>
+        public bool ShowsReroll => IsEndless && MetaProgress.RerollsPerRun > 0;
+        public bool CanReroll => State == GameState.Upgrade && upgradeDoneAt < 0f && RerollsLeft > 0;
+
+        /// <summary>Spends a reroll: the offer is drawn again (same size and kind), the choice cleared.</summary>
+        public void RerollUpgrades()
+        {
+            if (!CanReroll) { Sfx.Play("UI_Back"); return; }
+            RerollsLeft--;
+            RollOffers();
+            Picked.Clear();
+            Sfx.Play("UI_Confirm");
+        }
+
+        void RollOffers()
+        {
+            Offers.Clear();
+            Offers.AddRange(ItemCatalog.Roll(Player, Director != null ? Director.Minutes : 0f,
+                bossPick ? Upgrades.BossOffered : Upgrades.Offered, bossPick, keystoneLead));
+        }
 
         /// <summary>Selects item card <paramref name="i"/> (another card switches to it), or unselects it if it was selected.</summary>
         public void PickUpgrade(int i)
@@ -361,9 +422,10 @@ namespace KingLastPiece
 
         void EnterUpgrade(bool boss)
         {
-            Offers.Clear();
             bossPick = boss;
-            Offers.AddRange(Upgrades.Roll(Player.Stats, Player.Items, Round, bossPick, bossPick ? Upgrades.BossOffered : Upgrades.Offered));
+            keystoneLead = boss && chestsOpened == 0;
+            RollOffers();
+            if (boss) chestsOpened++;
             Picked.Clear();
             OfferCursor = -1;
             upgradeDoneAt = Offers.Count == 0 ? 0f : -1f;
@@ -385,16 +447,18 @@ namespace KingLastPiece
             }
             int key = GameInput.NumberPressed;
             if (key >= 1 && key <= Offers.Count) PickUpgrade(key - 1);
-            // ←/→ walk the cards and the confirm button; Enter / A toggles a card or presses the button.
-            int step = GameInput.MenuStep, slots = Offers.Count + 1;
+            // ←/→ walk the cards, the confirm button and the reroll button; Enter / A toggles a card or presses a button.
+            int step = GameInput.MenuStep, slots = Offers.Count + (ShowsReroll ? 2 : 1);
             if (step != 0)
             {
                 OfferCursor = OfferCursor < 0 ? 0 : (OfferCursor + step + slots) % slots;
                 Sfx.Play("UI_Hover");
             }
+            if (ShowsReroll && GameInput.Reroll) RerollUpgrades();
             if (GameInput.Confirm)
             {
-                if (OfferCursor == ConfirmSlot || (OfferCursor < 0 && CanConfirmUpgrades)) ConfirmUpgrades();
+                if (OfferCursor == RerollSlot && ShowsReroll) RerollUpgrades();
+                else if (OfferCursor == ConfirmSlot || (OfferCursor < 0 && CanConfirmUpgrades)) ConfirmUpgrades();
                 else if (OfferCursor >= 0) PickUpgrade(OfferCursor);
             }
         }
@@ -476,7 +540,6 @@ namespace KingLastPiece
             if (Player != null)
             {
                 Player.Restore(Player.Stats.lifeSteal);   // life steal: a fixed amount of health back for every capture
-                Player.OnCapture();
                 Director?.OnKill(e);
             }
         }
@@ -485,19 +548,24 @@ namespace KingLastPiece
         public void ReportFlask() => Record.flasksUsed++;
 
         /// <param name="quiet">No popup sound (damage that ticks often, like the Black Aurora).</param>
-        public void ReportDamage(EnemyBase e, float amount, bool crit = false, bool quiet = false)
+        public void ReportDamage(EnemyBase e, float amount, bool crit = false, bool quiet = false) =>
+            ReportDamage(e, amount, crit ? 1 : 0, DamageKind.Direct, quiet);
+
+        /// <summary>A blow's damage number: <paramref name="critTier"/> 0 normal, 1 crit, 2+ extra crits.</summary>
+        public void ReportDamage(EnemyBase e, float amount, int critTier, DamageKind kind, bool quiet = false)
         {
             DamageEvents++;
             Record.damageDealt += amount;
             Record.biggestHit = Mathf.Max(Record.biggestHit, amount);
-            if (crit) Record.crits++;
+            if (critTier > 0) Record.crits++;
             if (!quiet) Sfx.Play("UI_DamagePopup");
             Popups.Add(new DamagePopup
             {
                 position = e.transform.position + Vector3.up * (e.IsBoss ? 3.3f : 2.3f) + Random.insideUnitSphere * 0.3f,
                 amount = amount,
                 time = Time.unscaledTime,
-                crit = crit,
+                critTier = critTier,
+                kind = kind,
             });
             if (Popups.Count > 32) Popups.RemoveAt(0);
         }
@@ -513,13 +581,24 @@ namespace KingLastPiece
             Deaths++;
             Sfx.Play("GAME_Defeat");
             ResetTime();
-            // An endless run ends here: keep it if it's the best yet.
-            NewBest = IsEndless && Director != null && BestRecord.Submit(Director.Elapsed, Director.Level, Record.damageDealt, Record.kills);
+            // An endless run ends here: coins for it, and keep it if it's the best yet.
+            if (IsEndless && Director != null) FinishMusou(false);
+            else NewBest = false;
             EnterState(GameState.Dead);
         }
 
         /// <summary>The run that just ended (무쌍) or was won (normal) beat the saved best.</summary>
         public bool NewBest { get; private set; }
+
+        /// <summary>무쌍: coins earned by the run that just ended (death or clear; see <see cref="MetaProgress.AwardRun"/>).</summary>
+        public int CoinsEarned { get; private set; }
+
+        /// <summary>무쌍 run over (fallen, or the 체스메가트론 taken): the coins and the best record.</summary>
+        void FinishMusou(bool cleared)
+        {
+            CoinsEarned = MetaProgress.AwardRun(Director.Elapsed, Record.kills);
+            NewBest = BestRecord.Submit(Director.Elapsed, Director.Level, Record.damageDealt, Record.kills, cleared);
+        }
 
         /// <summary>
         /// Pieces attacking right now in the same turn pool as <paramref name="except"/>: pawns share their own pool, the
@@ -580,9 +659,14 @@ namespace KingLastPiece
             {
                 case GameState.Title:
                     if (skipTitle) { skipTitle = false; StartWave(0); break; }
+                    // Title menu: ←/→ the mode, ↑/↓ the button, Enter / A / Start presses it. The options and king-upgrade
+                    // windows take the keys while they are open (and on the frame they close).
+                    if (TitleOptions || titleOptionsFrame == Time.frameCount || TitleUpgrades || titleUpgradesFrame == Time.frameCount) break;
                     int step = GameInput.MenuStep;
                     if (step != 0) { TitleChoice = (TitleChoice + step + 2) % 2; Sfx.Play("UI_Hover"); }
-                    if (GameInput.Confirm) ChooseMode(TitleChoice);
+                    int vstep = GameInput.MenuVStep;
+                    if (vstep != 0) { TitleFocus = (TitleFocus + vstep + TitleButtons) % TitleButtons; Sfx.Play("UI_Hover"); }
+                    if (GameInput.Confirm) PressTitleButton(TitleFocus);
                     break;
 
                 case GameState.Playing:
@@ -594,11 +678,10 @@ namespace KingLastPiece
                     if (IsEndless && Director != null)
                     {
                         Director.Update(Time.deltaTime);
-                        if (Director.Cleared)
+                        if (Director.Won)
                         {
-                            // 30 minutes survived: the run is won.
-                            NewBest = BestRecord.Submit(Director.Elapsed, Director.Level, Record.damageDealt, Record.kills);
-                            ClearEnemies();
+                            // The 체스메가트론 taken: the run is won (it crumbles behind the results; the rest stand still).
+                            FinishMusou(true);
                             ResetTime();
                             EnterState(GameState.Victory);
                             Sfx.Play("GAME_Victory");
@@ -654,9 +737,18 @@ namespace KingLastPiece
                         if (StateTime > 1.5f) RevivePlayerInPlace();
                         break;
                     }
-                    // Endless: the run ends — the results screen's confirm goes back to the title. Classic: retry the round.
-                    // (The endless results screen takes the nickname and its own confirm — see SubmitRun.)
-                    if (!IsEndless && StateTime > 1.8f && GameInput.Confirm) StartWave(WaveIndex);
+                    // Endless keeps its results flow; normal offers a retry or a challenge record.
+                    if (CurrentMode == Mode.Game && StateTime > 1.8f)
+                    {
+                        int deathStep = GameInput.MenuStep;
+                        if (deathStep == 0) deathStep = GameInput.MenuVStep;
+                        if (deathStep != 0) { DeathFocus = (DeathFocus + deathStep + 2) % 2; Sfx.Play("UI_Hover"); }
+                        if (GameInput.Confirm) PressDeathButton(DeathFocus);
+                    }
+                    break;
+
+                case GameState.RecordEntry:
+                    if (!Submitting && StateTime > 0.2f && GameInput.Back) BackToTitle();
                     break;
 
                 case GameState.Victory:
@@ -673,7 +765,89 @@ namespace KingLastPiece
         public const string NormalScene = "NormalMode", EndlessScene = "EndlessMode";
 
         /// <summary>Title menu selection: 0 normal mode (ten rounds), 1 endless mode.</summary>
-        public int TitleChoice { get; set; }
+        public int TitleChoice
+        {
+            get => titleChoice;
+            set
+            {
+                if (value == titleChoice) return;
+                titleChoice = value;
+                // The other mode's title is its own scene: show it (the backdrop is that mode's real world).
+                if (State == GameState.Title && (titleChoice == 1) != IsEndless && !switchingTitle)
+                {
+                    switchingTitle = true;
+                    UnityEngine.SceneManagement.SceneManager.LoadScene(titleChoice == 1 ? EndlessScene : NormalScene);
+                }
+            }
+        }
+
+        int titleChoice;
+        bool switchingTitle;
+
+        /// <summary>The 무쌍 title has the 킹 강화 button (between start and options).</summary>
+        public bool TitleHasUpgrades => IsEndless && TitleChoice == 1;
+
+        public bool TitleHasTutorial => !IsEndless && TitleChoice == 0;
+        /// <summary>Start, the mode-specific extra button, options, quit.</summary>
+        public int TitleButtons => TitleHasUpgrades || TitleHasTutorial ? 4 : 3;
+
+        /// <summary>The title button the keyboard / pad is on (the mouse moves it too).</summary>
+        public int TitleFocus { get; set; }
+
+        bool titleOptions, titleUpgrades;
+        int titleOptionsFrame = -1, titleUpgradesFrame = -1;
+
+        /// <summary>The options window is open over the title.</summary>
+        public bool TitleOptions
+        {
+            get => titleOptions;
+            set
+            {
+                if (titleOptions == value) return;
+                titleOptions = value;
+                titleOptionsFrame = Time.frameCount;   // the key that toggled it must not also press a title button
+            }
+        }
+
+        /// <summary>The king-upgrade window (킹 강화, 무쌍 title) is open over the title.</summary>
+        public bool TitleUpgrades
+        {
+            get => titleUpgrades;
+            set
+            {
+                if (titleUpgrades == value) return;
+                titleUpgrades = value;
+                titleUpgradesFrame = Time.frameCount;   // the key that toggled it must not also press a title button
+            }
+        }
+
+        /// <summary>
+        /// Presses a title button: 0 starts the chosen mode; on the 무쌍 title 1 opens 킹 강화; then options and quit.
+        /// </summary>
+        public void PressTitleButton(int button)
+        {
+            if (State != GameState.Title || TitleOptions || TitleUpgrades) return;
+            TitleFocus = button;
+            if (TitleHasTutorial)
+            {
+                if (button == 1)
+                {
+                    TutorialRequested = true;
+                    Sfx.Play("UI_Confirm");
+                    UnityEngine.SceneManagement.SceneManager.LoadScene("Practice");
+                    return;
+                }
+                if (button > 1) button--;
+            }
+            if (TitleHasUpgrades)
+            {
+                if (button == 1) { TitleUpgrades = true; Sfx.Play("UI_Confirm"); return; }
+                if (button > 1) button--;
+            }
+            if (button == 0) ChooseMode(TitleChoice);
+            else if (button == 1) { TitleOptions = true; Sfx.Play("UI_Confirm"); }
+            else Application.Quit();
+        }
 
         static bool startFromMenu;   // set before loading the other mode's scene: it skips its title
         bool skipTitle;
@@ -696,16 +870,28 @@ namespace KingLastPiece
             UnityEngine.SceneManagement.SceneManager.LoadScene(endless ? EndlessScene : NormalScene);
         }
 
+        public int DeathFocus { get; set; }
+
+        /// <summary>Normal death: retry this round or review the unfinished run before leaving.</summary>
+        public void PressDeathButton(int button)
+        {
+            if (CurrentMode != Mode.Game || State != GameState.Dead || StateTime <= 1.8f) return;
+            Sfx.Play("UI_Confirm");
+            if (button == 0) StartWave(WaveIndex);
+            else EnterState(GameState.RecordEntry);
+        }
+
         /// <summary>True while the finished run is on its way to the online ranking.</summary>
         public bool Submitting { get; private set; }
 
-        /// <summary>The finished run can go to the online ranking: a 무쌍 run that ended or was won, or the normal mode won.</summary>
-        public bool CanSubmitRun => IsEndless ? State == GameState.Dead || State == GameState.Victory : State == GameState.Victory;
+        /// <summary>Finished runs and normal challenge records can be submitted to their mode's ranking.</summary>
+        public bool CanSubmitRun => IsEndless ? State == GameState.Dead || State == GameState.Victory
+            : State == GameState.Victory || CurrentMode == Mode.Game && State == GameState.RecordEntry;
 
         /// <summary>
-        /// Results confirm (the 무쌍 mode's end, the normal mode's victory): sends the run to its mode's online ranking under
+        /// Results confirm sends a finished run or a normal challenge record to its mode's ranking under
         /// <paramref name="nickname"/> (at most a few seconds — offline just skips it), then back to the title.
-        /// 무쌍: the time survived and the pieces taken. Normal: the deaths and the clear time.
+        /// Normal clears rank by deaths and time; unfinished challenges by round reached and captures.
         /// </summary>
         public async void SubmitRun(string nickname)
         {
@@ -724,8 +910,16 @@ namespace KingLastPiece
             }
             else
             {
-                send = OnlineBoard.Normal.Submit(nickname, Deaths, RunTime, new Dictionary<string, object>
-                    { { "deaths", Deaths }, { "time", Mathf.RoundToInt(RunTime) }, { "kills", Record.kills }, { "damage", Mathf.RoundToInt(Record.damageDealt) } });
+                bool cleared = State == GameState.Victory;
+                send = cleared || OnlineBoard.SubmitNormalChallenges
+                    ? OnlineBoard.Normal.Submit(nickname, Deaths, RunTime, new Dictionary<string, object>
+                    {
+                        { "cleared", cleared }, { "round", WaveIndex + 1 }, { "deaths", Deaths },
+                        { "time", Mathf.RoundToInt(RunTime) }, { "kills", Record.kills },
+                        { "damage", Mathf.RoundToInt(Record.damageDealt) }, { "damageTaken", Mathf.RoundToInt(Record.damageTaken) },
+                        { "perfectDodges", Player.JustDodgeCount }
+                    })
+                    : System.Threading.Tasks.Task.FromResult(false);
             }
             await System.Threading.Tasks.Task.WhenAny(send, System.Threading.Tasks.Task.Delay(6000));
             if (this == null) return;   // the scene went away meanwhile
@@ -736,17 +930,19 @@ namespace KingLastPiece
         /// <summary>Pause ▸ 메인 메뉴: abandons the run (nothing is recorded) and reloads this scene's title.</summary>
         public void QuitToTitle()
         {
-            if (!UsesRounds) return;
+            if (!UsesRounds && !IsTutorial) return;
             Paused = false;
             Time.timeScale = 1f;
             Sfx.Play("UI_Back");
-            UnityEngine.SceneManagement.SceneManager.LoadScene(gameObject.scene.name);
+            StartMode = Mode.Game;
+            TutorialRequested = false;
+            UnityEngine.SceneManagement.SceneManager.LoadScene(IsTutorial ? NormalScene : gameObject.scene.name);
         }
 
         /// <summary>Results → the title: the scene reloads (a fresh board, King and run).</summary>
         public void BackToTitle()
         {
-            if (State != GameState.Dead && State != GameState.Victory) return;
+            if (Submitting || State != GameState.Dead && State != GameState.Victory && State != GameState.RecordEntry) return;
             Sfx.Play("UI_Confirm");
             UnityEngine.SceneManagement.SceneManager.LoadScene(gameObject.scene.name);
         }
@@ -782,7 +978,11 @@ namespace KingLastPiece
         static float RealDelta => Time.captureDeltaTime > 0f ? Time.captureDeltaTime : Time.unscaledDeltaTime;
 
         public bool SlowMoActive => slowTimer > 0f;
+        /// <summary>The current slow motion belongs to a perfect dodge (무쌍 only).</summary>
+        public bool PerfectDodgeSlowMoActive { get; private set; }
         public float SlowMoRemaining => slowTimer;
+        /// <summary>How long the current (or last) slow motion was set to run.</summary>
+        public float SlowMoLength { get; private set; }
 
         public float PlayerDeltaTime
         {
@@ -794,23 +994,73 @@ namespace KingLastPiece
             }
         }
 
+        /// <summary>
+        /// 무쌍: many sources ask for hit-stops (the swing, power feedback, multi-hits, crits, posture breaks), and on a
+        /// crowded board they used to run back to back — the battle stuttered. They share one budget there: a stop lasts at
+        /// most <see cref="MusouStopMax"/>, and after one ends the next waits <see cref="MusouStopGap"/> real seconds (asks
+        /// in between are dropped). The normal mode keeps every stop as asked.
+        /// </summary>
+        const float MusouStopMax = 0.1f, MusouStopGap = 0.25f;
+        float stopReadyAt;
+        bool PacedStops => IsEndless && Director != null;
+
+        /// <summary>
+        /// Hit-stop of at least <paramref name="duration"/>: lengthens one already running instead of being ignored (the
+        /// 무쌍 crit tiers stack their stop on a heavy's longer one without cutting it).
+        /// </summary>
+        public void ExtendHitStop(float duration)
+        {
+            if (!HitStopEnabled || Paused) return;
+            if (PacedStops)
+            {
+                if (hitStopTimer <= 0f && Time.unscaledTime < stopReadyAt) return;
+                duration = Mathf.Min(duration, MusouStopMax);
+                if (duration <= hitStopTimer) return;
+                stopReadyAt = Time.unscaledTime + duration + MusouStopGap;
+            }
+            hitStopTimer = Mathf.Max(hitStopTimer, duration);
+            ApplyTimeScale();
+        }
+
         public void HitStop(float duration)
         {
             if (!HitStopEnabled || Paused || hitStopTimer > 0f) return;
+            if (PacedStops)
+            {
+                if (Time.unscaledTime < stopReadyAt) return;
+                duration = Mathf.Min(duration, MusouStopMax);
+                stopReadyAt = Time.unscaledTime + duration + MusouStopGap;
+            }
             hitStopTimer = duration;
             ApplyTimeScale();
         }
 
         public void SlowMo(float scale, float duration)
         {
+            CancelPerfectDodgeSlowMo();
             Sfx.Play("PL_SlowMo_Loop");
             slowScale = scale;
             slowTimer = duration;
+            SlowMoLength = duration;
             ApplyTimeScale();
+        }
+
+        public void StartPerfectDodgeSlowMo(float scale, float duration)
+        {
+            SlowMo(scale, duration);
+            if (IsEndless) PerfectDodgeSlowMoActive = true;
+        }
+
+        void CancelPerfectDodgeSlowMo()
+        {
+            if (!PerfectDodgeSlowMoActive) return;
+            PerfectDodgeSlowMoActive = false;
+            Player?.CancelPendingPerfectDodge();
         }
 
         public void EndSlowMo()
         {
+            CancelPerfectDodgeSlowMo();
             if (slowTimer > 0f) Sfx.Play("PL_SlowMo_End");
             slowTimer = 0f;
             ApplyTimeScale();
@@ -818,6 +1068,7 @@ namespace KingLastPiece
 
         void ResetTime()
         {
+            CancelPerfectDodgeSlowMo();
             hitStopTimer = slowTimer = 0f;
             ApplyTimeScale();
         }
@@ -830,7 +1081,11 @@ namespace KingLastPiece
             if (slowTimer > 0f)
             {
                 slowTimer -= dt;
-                if (slowTimer <= 0f) Sfx.Play("PL_SlowMo_End");
+                if (slowTimer <= 0f)
+                {
+                    CancelPerfectDodgeSlowMo();
+                    Sfx.Play("PL_SlowMo_End");
+                }
             }
             ApplyTimeScale();
         }
@@ -856,7 +1111,7 @@ namespace KingLastPiece
                     Push(a.transform, b.transform, a.Radius + b.Radius, a.IsBoss ? 0.1f : b.IsBoss ? 0.9f : 0.5f);
                 }
 
-                if (!Player.IsDead && !Player.IsDodging)
+                if (!Player.IsDead && !Player.PassesThroughPieces)
                     Push(Player.transform, a.transform, Player.Radius + a.Radius, a.IsBoss ? 0.9f : 0.6f);
             }
         }

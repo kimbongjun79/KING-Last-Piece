@@ -4,24 +4,19 @@ using UnityEngine.Rendering.Universal;
 namespace KingLastPiece
 {
     /// <summary>
-    /// Sunset from the classroom's window wall lights and shades the board. The ceiling panels supply a separate
-    /// cool fill; their emissive rectangles, not URP's unsupported realtime area lights, appear in the board probe.
+    /// Sunset from the classroom's window wall and the ceiling fluorescent panels light the board through baked
+    /// Rectangle area lights (ClassroomAreaLights); this component sets the ambient, fog, sky and sun fill, and dresses
+    /// the panels' emissive faces so the board's reflection probe captures their rectangular shape.
     /// Applied by the editor before baking the probe and again at runtime after the hall's camera setup.
     /// </summary>
     public class ClassroomAmbience : MonoBehaviour
     {
-        [Header("Sunset through the windows (+Z)")]
-        public Color sunColor = new Color(1f, 0.72f, 0.48f);
-        public float sunIntensity = 0.18f;
-        [Tooltip("A soft, shadowless lift in the same direction as the sunset.")]
-        public Vector3 sunAngles = new Vector3(14f, 4f, 0f);
-
-        [Header("Sunset (main light, casts long piece shadows)")]
-        public Light shadowLight;
-        public Color shadowLightColor = new Color(1f, 0.68f, 0.43f);
-        public float shadowLightIntensity = 1.35f;
-        [Tooltip("Low light from the window wall (+Z), grazing the battlefield.")]
-        public Vector3 shadowLightAngles = new Vector3(14f, 4f, 0f);
+        [Header("Realtime sun (shadows of the moving pieces)")]
+        // A soft warm sunset: the deep orange tired the eyes and drowned the attack warnings, near-white lost the mood.
+        public Color sunColor = new Color(1f, 0.82f, 0.66f);
+        public float sunIntensity = 0.65f;
+        [Tooltip("Low light entering through the front windows (+Z wall) toward the King, travelling toward -Z.")]
+        public Vector3 sunAngles = new Vector3(18f, 176f, 0f);
         [Range(0f, 1f)] public float shadowStrength = 0.72f;
         [Tooltip("Shadow depth / normal biases (flat squares side by side streak without them).")]
         public float shadowDepthBias = 1f, shadowNormalBias = 1.2f;
@@ -29,24 +24,22 @@ namespace KingLastPiece
         public float shadowDistance = 90f;
 
         [Header("Ceiling fluorescent panels")]
-        public Color fixtureColor = new Color(0.78f, 0.88f, 1f);
-        public float fixtureIntensity = 700f;
-        public float fixtureRange = 205f;
-        [Range(1f, 179f)] public float fixtureSpotAngle = 100f;
         [Tooltip("Shared emissive diffuser material, saved by the look pass for the baked classroom.")]
         public Material fixtureDiffuser;
 
         [Header("Room")]
         [Tooltip("Sky seen through the windows (3D Skybox ▸ 05-Green Fields, SDR).")]
         public Material skybox;
-        public Color ambient = new Color(0.32f, 0.28f, 0.28f);
-        public Color sky = new Color(0.77f, 0.62f, 0.55f);
-        public Color fog = new Color(0.59f, 0.49f, 0.46f);
+        public Color ambient = new Color(0.32f, 0.30f, 0.28f);
+        public Color sky = new Color(0.80f, 0.72f, 0.64f);
+        public Color fog = new Color(0.62f, 0.55f, 0.50f);
         public float fogStart = 250f, fogEnd = 1600f;
         [Tooltip("The room is ~360 m across and the trees further out.")]
         public float farClip = 2500f;
-        [Tooltip("Polished board squares reflect the emissive ceiling panels in the baked probe.")]
-        public float boardSmoothness = 0.58f;
+        [Tooltip("Smoothness of the board's marble squares (the same polish as the normal mode's hall).")]
+        [Range(0f, 1f)] public float boardSmoothness = 0.85f;
+        [Tooltip("Strength of the board's reflection of the room (the normal mode uses 1).")]
+        [Range(0f, 2f)] public float boardReflection = 1f;
 
         float savedShadowDistance = -1f;
         static readonly int SmoothnessId = Shader.PropertyToID("_Smoothness");
@@ -61,33 +54,29 @@ namespace KingLastPiece
         {
             foreach (var l in FindObjectsByType<Light>(FindObjectsSortMode.None))
             {
-                if (l == shadowLight) continue;
-                if (l.type == LightType.Directional)
+                // The piece lights' directional (black pieces only) is not the sun.
+                if (l.type == LightType.Directional && l.GetComponentInParent<PieceLights>() == null)
                 {
+                    // The realtime sun is only the shadow caster for the moving pieces (area lights cannot be
+                    // realtime in URP): it comes through the front windows, the same way as the baked window light.
                     l.transform.rotation = Quaternion.Euler(sunAngles);
                     l.color = sunColor;
                     l.intensity = sunIntensity;
-                    l.shadows = LightShadows.None;
+                    l.shadows = LightShadows.Soft;
+                    l.shadowStrength = shadowStrength;
+                    l.shadowBias = shadowDepthBias;
+                    l.shadowNormalBias = shadowNormalBias;
+                    var data = l.GetComponent<UniversalAdditionalLightData>();
+                    if (data == null) data = l.gameObject.AddComponent<UniversalAdditionalLightData>();
+                    data.usePipelineSettings = false;
+                    RenderSettings.sun = l;
                 }
                 else if (l.name == "Brazier Light") l.enabled = false;
             }
-            if (shadowLight != null)
-            {
-                shadowLight.gameObject.name = "Sunset (window light)";
-                shadowLight.type = LightType.Directional;
-                shadowLight.transform.rotation = Quaternion.Euler(shadowLightAngles);
-                shadowLight.color = shadowLightColor;
-                shadowLight.intensity = shadowLightIntensity;
-                shadowLight.shadows = LightShadows.Soft;
-                shadowLight.shadowStrength = shadowStrength;
-                var data = shadowLight.GetComponent<UniversalAdditionalLightData>();
-                if (data == null) data = shadowLight.gameObject.AddComponent<UniversalAdditionalLightData>();
-                data.usePipelineSettings = false;
-                shadowLight.shadowBias = shadowDepthBias;
-                shadowLight.shadowNormalBias = shadowNormalBias;
-                RenderSettings.sun = shadowLight;   // URP's main light casts the sunset shadows
-            }
             IlluminatePanels();
+            var pieceLights = GetComponent<PieceLights>();
+            if (pieceLights == null) pieceLights = gameObject.AddComponent<PieceLights>();
+            pieceLights.Apply();
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
             RenderSettings.ambientLight = ambient;
             RenderSettings.fog = true;
@@ -108,17 +97,26 @@ namespace KingLastPiece
                 if (savedShadowDistance < 0f) savedShadowDistance = urp.shadowDistance;
                 urp.shadowDistance = shadowDistance;
             }
+            var probe = FindProbe();
+            if (probe != null) probe.intensity = boardReflection;
             if (Application.isPlaying) CalmTheBoard();
         }
 
-        // Spots light the room; a downward-facing emissive diffuser gives the baked probe rectangular highlights.
-        // URP does not support realtime area/rectangle lights, so the spots must not stand in for their reflected shape.
+        /// <summary>The board's own reflection probe (on the arena, not in the classroom).</summary>
+        static ReflectionProbe FindProbe()
+        {
+            var board = FindFirstObjectByType<ArenaBoard>();
+            var t = board != null ? board.transform.Find("Board Reflection Probe") : null;
+            return t != null ? t.GetComponent<ReflectionProbe>() : null;
+        }
+
+        // The ceiling panels' light comes from baked Rectangle area lights (made by ClassroomAreaLights in the editor;
+        // URP has no realtime area lights). A downward-facing emissive diffuser gives the board probe the rectangle shape.
         void IlluminatePanels()
         {
             var room = transform.Find("Room");
             var panels = room != null ? room.Find("LED Panels") : null;
             if (panels == null) return;
-            Vector3 target = transform.TransformPoint(new Vector3(0f, 0.8f, 0f));
             var diffuserMaterial = fixtureDiffuser;
             if (diffuserMaterial == null && Application.isPlaying)
                 diffuserMaterial = MaterialLib.Emissive(new Color(0.86f, 0.94f, 1f), 3.5f);
@@ -156,25 +154,6 @@ namespace KingLastPiece
                     diffuser.localScale = new Vector3(bounds.size.x * 0.85f / panel.lossyScale.x,
                         bounds.size.z * 0.85f / panel.lossyScale.z, 1f);
                 }
-
-                var holder = panel.Find("Fluorescent Light");
-                if (holder == null)
-                {
-                    holder = new GameObject("Fluorescent Light").transform;
-                    holder.SetParent(panel, false);
-                }
-                var light = holder.GetComponent<Light>();
-                if (light == null) light = holder.gameObject.AddComponent<Light>();
-                light.type = LightType.Spot;
-                light.transform.position = new Vector3(bounds.center.x, bounds.min.y - ClassroomBlockout.M(0.015f), bounds.center.z);
-                light.transform.rotation = Quaternion.LookRotation(target - light.transform.position);
-                light.color = fixtureColor;
-                light.intensity = fixtureIntensity;
-                light.range = fixtureRange;
-                light.spotAngle = fixtureSpotAngle;
-                light.innerSpotAngle = 65f;
-                light.shadows = LightShadows.None;
-                light.enabled = true;
             }
         }
 

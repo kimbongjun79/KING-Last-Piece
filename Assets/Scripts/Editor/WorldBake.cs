@@ -23,7 +23,6 @@ namespace KingLastPiece.EditorTools
             ("Assets/Scenes/NormalMode.unity", GameManager.Mode.Game),
             ("Assets/Scenes/EndlessMode.unity", GameManager.Mode.Endless),
             ("Assets/Scenes/Practice.unity", GameManager.Mode.Practice),
-            ("Assets/Scenes/EffectsLab.unity", GameManager.Mode.Effects),
         };
 
         // Baked root objects (replaced on every bake).
@@ -98,7 +97,7 @@ namespace KingLastPiece.EditorTools
             var gm = gmGo.AddComponent<GameManager>();
             gmGo.AddComponent<Hud>();
             var so = new SerializedObject(gm);
-            so.FindProperty("sceneMode").enumValueIndex = (int)mode;
+            so.FindProperty("sceneMode").intValue = (int)mode;
             var list = so.FindProperty("piecePrefabs");
             list.arraySize = prefabs.Length;
             for (int i = 0; i < prefabs.Length; i++) list.GetArrayElementAtIndex(i).objectReferenceValue = prefabs[i];

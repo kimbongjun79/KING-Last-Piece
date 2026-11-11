@@ -38,3 +38,11 @@ sysinfo.txt
 # OS
 .DS_Store
 Thumbs.db
+
+# Large binaries kept out of git (no LFS): rebake lighting locally, re-import the skybox pack from the Asset Store
+/Assets/3D Skybox/
+/Assets/3D Skybox.meta
+/Assets/Scenes/EndlessMode/
+/Assets/Scenes/EndlessMode.meta
+/Assets/Scenes/NormalMode/
+/Assets/Scenes/NormalMode.meta

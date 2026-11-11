@@ -40,7 +40,7 @@ namespace KingLastPiece
                 Vector2 v = Vector2.zero;
                 var m = Mouse.current;
                 if (m != null && Cursor.lockState == CursorLockMode.Locked)
-                    v += m.delta.ReadValue() * 0.12f;
+                    v += m.delta.ReadValue() * (0.12f * GameSettings.MouseSensitivity);
                 var gp = Gamepad.current;
                 if (gp != null)
                     v += gp.rightStick.ReadValue() * (160f * Time.unscaledDeltaTime);
@@ -80,13 +80,34 @@ namespace KingLastPiece
             (Gamepad.current != null && Gamepad.current.buttonEast.wasPressedThisFrame);
 
         public static bool LockOn =>
-            (Keyboard.current != null && (Keyboard.current.qKey.wasPressedThisFrame || Keyboard.current.tabKey.wasPressedThisFrame)) ||
+            (Keyboard.current != null && (Keyboard.current.qKey.wasPressedThisFrame ||
+                (Keyboard.current.tabKey.wasPressedThisFrame && (GameManager.Instance == null || !GameManager.Instance.IsTutorial)))) ||
             (Mouse.current != null && Mouse.current.middleButton.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.rightStickButton.wasPressedThisFrame);
 
         public static bool Heal =>
             (Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.buttonWest.wasPressedThisFrame);
+
+        /// <summary>Item cards (무쌍): reroll the offer — R or the pad's X / Square (West), pressed this frame.</summary>
+        public static bool Reroll =>
+            (Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame) ||
+            (Gamepad.current != null && Gamepad.current.buttonWest.wasPressedThisFrame);
+
+        /// <summary>E skill (무쌍): E key or the pad's Y / Triangle (North), pressed this frame.</summary>
+        public static bool ESkillPressed =>
+            (Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame) ||
+            (Gamepad.current != null && Gamepad.current.buttonNorth.wasPressedThisFrame);
+
+        /// <summary>E skill button held down.</summary>
+        public static bool ESkillHeld =>
+            (Keyboard.current != null && Keyboard.current.eKey.isPressed) ||
+            (Gamepad.current != null && Gamepad.current.buttonNorth.isPressed);
+
+        /// <summary>E skill button let go this frame.</summary>
+        public static bool ESkillReleased =>
+            (Keyboard.current != null && Keyboard.current.eKey.wasReleasedThisFrame) ||
+            (Gamepad.current != null && Gamepad.current.buttonNorth.wasReleasedThisFrame);
 
         public static bool Confirm =>
             (Keyboard.current != null && (Keyboard.current.enterKey.wasPressedThisFrame || Keyboard.current.numpadEnterKey.wasPressedThisFrame)) ||
@@ -119,6 +140,26 @@ namespace KingLastPiece
                 return 0;
             }
         }
+
+        /// <summary>Menu up/down this frame: −1 (up), +1 (down) or 0 (W/S, arrows, d-pad).</summary>
+        public static int MenuVStep
+        {
+            get
+            {
+                var kb = Keyboard.current;
+                var gp = Gamepad.current;
+                if ((kb != null && (kb.upArrowKey.wasPressedThisFrame || kb.wKey.wasPressedThisFrame)) ||
+                    (gp != null && gp.dpad.up.wasPressedThisFrame)) return -1;
+                if ((kb != null && (kb.downArrowKey.wasPressedThisFrame || kb.sKey.wasPressedThisFrame)) ||
+                    (gp != null && gp.dpad.down.wasPressedThisFrame)) return 1;
+                return 0;
+            }
+        }
+
+        /// <summary>Closes a menu window: Esc or the pad's B / Circle.</summary>
+        public static bool Back =>
+            (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) ||
+            (Gamepad.current != null && Gamepad.current.buttonEast.wasPressedThisFrame);
 
         /// <summary>Pause menu ▸ main menu: M or the pad's Select / View.</summary>
         public static bool MainMenu =>

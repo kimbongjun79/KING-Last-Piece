@@ -19,9 +19,11 @@ namespace KingLastPiece
     /// </summary>
     public partial class ChessMegatron : EnemyBase
     {
-        public enum Pattern { Charge, Smash, Sweep, Drop, Sit, Wheel, Promotion, DoubleSweep, QueenLines, Storm }
+        public enum Pattern { Charge, Smash, Sweep, Drop, Sit, Wheel, Promotion, DoubleSweep, QueenLines, Storm, PawnWall, Prison }
 
-        public const float MaxHp = 3000f;
+        public static float MaxHp => Balance.D.megatron.health;
+        protected override bool HasDamageFx => false;
+        protected override bool ScalesWithBoard => false;
         const float TurnSpeed = 70f;
         /// <summary>The King under the body this long (its 3×3 squares) makes it sit down on him.</summary>
         const float UnderLimit = 1.5f;
@@ -29,7 +31,7 @@ namespace KingLastPiece
         const float FrontAngle = 75f;
 
         Pattern current;
-        int step;           // which hit of a multi-hit pattern (smash 2, wheel 2, storm 3)
+        int step;           // which hit of a multi-hit pattern (smash 2–3, wheel 2, storm 3, pawn wall 4, prison 2)
         int side = 1;       // +1 right, −1 left (in the attack's board frame)
         bool phase2;
         float underTime;    // seconds the King has stood under the body
@@ -47,6 +49,14 @@ namespace KingLastPiece
         int advance;        // squares the charge carries the body forward
         /// <summary>Seconds the raised pose takes in the current wind-up (the rest of the wind-up is the hold).</summary>
         float raiseTime;
+        /// <summary>Pawn wall: the line ahead it stands on (squares from the centre) and its gap (squares to the right).</summary>
+        int wallRow, wallGap;
+        /// <summary>Stalemate prison: the King's square it closes round, and the ring's pawns while they stand (they block him).</summary>
+        Vector2Int prisonTarget;
+        readonly List<Vector2Int> prisonWall = new List<Vector2Int>();
+        float prisonUntil;
+        /// <summary>The pawns of the current wall or prison step have risen (at the strike).</summary>
+        bool pawnsRisen;
 
         public bool Phase2 => phase2;
         public Pattern CurrentPattern => current;
@@ -56,15 +66,22 @@ namespace KingLastPiece
         /// <summary>Lab: walks and turns but never attacks.</summary>
         public bool DebugNoAttack { get; set; }
 
+        /// <summary>
+        /// The colossus is laid out on 2 m squares (its 3×3 body, its reach): it grows with the board's squares, so it
+        /// stands on and strikes the same squares in every mode (normal and 무쌍 2.6 m squares, training ground 2 m).
+        /// </summary>
+        static float BodyScale => GameManager.TileSize / GameManager.BaseTileSize;
+
         protected override void Configure()
         {
             DisplayName = "체스메가트론";
             IsBoss = true;
             SetHealth(MaxHp);
-            SetRadius(2.75f);
-            moveSpeed = 1.5f;
-            maxPoise = 420f;
-            staggerDuration = 2.4f;
+            transform.localScale = Vector3.one * BodyScale;
+            SetRadius(2.75f * BodyScale);
+            moveSpeed = 1.5f * BodyScale;
+            maxPoise = Balance.D.megatron.posture;
+            staggerDuration = Balance.D.stun.bossSeconds;
             hitShove = 0f;
             nextWheelAt = Time.time + 12f;
             BuildRig();
@@ -86,8 +103,12 @@ namespace KingLastPiece
             _ => null,
         };
 
-        /// <summary>The wheel's arms strike each square (and the King) as they sweep over it, not all at once.</summary>
-        protected override bool StrikesItself => current == Pattern.Wheel && step == 1;
+        /// <summary>
+        /// Attacks that travel — the wheel's turn, the sweeps' arms, the charge's body — strike each square (and the King)
+        /// as the arm or the body actually reaches it, not all at once: each square has its own moment (see PlanPasses).
+        /// </summary>
+        bool Swept => (current == Pattern.Wheel && step == 1) || current == Pattern.Sweep || current == Pattern.DoubleSweep || current == Pattern.Charge;
+        protected override bool StrikesItself => Swept;
 
         protected override string LandSfx => current switch
         {
@@ -122,12 +143,14 @@ namespace KingLastPiece
             {
                 // Now and then the big move: leap to the middle and sweep the whole board.
                 if (Time.time >= nextWheelAt && underTime <= 0f && Random.value < 0.3f) { StartPattern(Pattern.Wheel); return; }
-                if (d > 9f)
+                if (d > 9f * BodyScale)
                 {
+                    // From afar: shut him in (the stalemate prison), crash down on him, or (promoted) throw pawns.
+                    if (Random.value < 0.3f) { StartPattern(Pattern.Prison); return; }
                     if (Random.value < (phase2 ? 0.35f : 0.55f)) { StartPattern(Pattern.Drop); return; }
                     if (phase2 && Random.value < 0.5f) { StartPattern(Pattern.Storm); return; }
                 }
-                else if (d <= 7.4f && inFront && underTime <= 0f)
+                else if (d <= 7.4f * BodyScale && inFront && underTime <= 0f)
                 {
                     StartPattern(PickFront());
                     return;
@@ -135,17 +158,18 @@ namespace KingLastPiece
                 cooldown = 0.3f;   // nothing fits yet: keep turning / walking and decide again shortly
             }
 
-            if (d > 6.2f) MoveTowards(Player.FlatPos - to / Mathf.Max(0.01f, d) * 5.2f, moveSpeed, dt);
+            if (d > 6.2f * BodyScale) MoveTowards(Player.FlatPos - to / Mathf.Max(0.01f, d) * 5.2f * BodyScale, moveSpeed, dt);
         }
 
         Pattern PickFront()
         {
-            float charge = 3f, smash = 3f, sweep = 3f;
+            float charge = 3f, smash = 3f, sweep = 3f, wall = 2.5f;
             float dbl = phase2 ? 3f : 0f, lines = phase2 ? 2f : 0f, storm = phase2 ? 1.2f : 0f;
-            float r = Random.value * (charge + smash + sweep + dbl + lines + storm);
+            float r = Random.value * (charge + smash + sweep + wall + dbl + lines + storm);
             if ((r -= charge) < 0f) return Pattern.Charge;
             if ((r -= smash) < 0f) return Pattern.Smash;
             if ((r -= sweep) < 0f) return Pattern.Sweep;
+            if ((r -= wall) < 0f) return Pattern.PawnWall;
             if ((r -= dbl) < 0f) return Pattern.DoubleSweep;
             if ((r -= lines) < 0f) return Pattern.QueenLines;
             return Pattern.Storm;
@@ -240,7 +264,7 @@ namespace KingLastPiece
             step = stepIndex;
             if (stepIndex == 0) queue.Clear();
             float wf = WindupScale;
-            settle = lockFacing = reaim = false;
+            settle = lockFacing = reaim = pawnsRisen = false;
             advance = 0;
             AttackPlan plan;
 
@@ -265,12 +289,14 @@ namespace KingLastPiece
                 case Pattern.Smash:
                 {
                     // A fist raised high, then hammered onto the King's square; the second fist re-aims at where he is then.
+                    // Promoted, a third: both fists together, overhead, onto a bigger block round his square.
                     FrameToKing(out var rel);
                     if (stepIndex == 0)
                     {
                         int b = Dot(rel, right);
                         side = b != 0 ? (b > 0 ? 1 : -1) : (Random.value < 0.5f ? -1 : 1);
                         queue.Insert(0, (Pattern.Smash, 1));
+                        if (phase2) queue.Insert(1, (Pattern.Smash, 2));
                         settle = true;
                     }
                     else
@@ -280,10 +306,19 @@ namespace KingLastPiece
                     }
                     lockFacing = true;
                     smashTarget = KingSquare;
+                    if (stepIndex == 2)
+                    {
+                        raiseTime = 0.75f * wf;
+                        var big = new List<Vector2Int>(BlockOf(smashTarget, 1));
+                        big.AddRange(new[] { smashTarget + new Vector2Int(2, 0), smashTarget + new Vector2Int(-2, 0), smashTarget + new Vector2Int(0, 2), smashTarget + new Vector2Int(0, -2) });
+                        plan = Zone(raiseTime + Random.Range(0f, 0.3f), 0.16f, 1.4f, 32f, 60f, big, smashTarget);
+                        break;
+                    }
                     raiseTime = (stepIndex == 0 ? 0.95f : 0.55f) * wf;
                     float hold = Random.Range(0f, stepIndex == 0 ? 0.5f : 0.45f);
                     var squares = phase2 ? new List<Vector2Int>(BlockOf(smashTarget, 1)) : Plus(smashTarget);
-                    plan = Zone(raiseTime + hold, 0.14f, stepIndex == 0 ? 0.22f : 1.2f, 26f, 45f, squares, smashTarget);
+                    bool more = stepIndex == 0 || phase2;
+                    plan = Zone(raiseTime + hold, 0.14f, more ? 0.22f : 1.2f, 26f, 45f, squares, smashTarget);
                     break;
                 }
 
@@ -316,14 +351,17 @@ namespace KingLastPiece
                 case Pattern.Drop:
                 {
                     // Crouch, leap onto the King's square (the body's 3×3 there; promoted, plus one square out each way).
+                    // Promoted, half the time both arms sweep out the moment it lands: get far away, or under the body.
                     var target = ClampCenter(KingSquare);
                     raiseTime = 1.35f * wf;
                     var squares = new List<Vector2Int>(BlockOf(target, 1));
                     if (phase2) squares.AddRange(new[] { target + new Vector2Int(2, 0), target + new Vector2Int(-2, 0), target + new Vector2Int(0, 2), target + new Vector2Int(0, -2) });
+                    bool sweepAfter = phase2 && Random.value < 0.5f;
+                    if (sweepAfter) queue.Add((Pattern.DoubleSweep, 0));
                     plan = new AttackPlan
                     {
-                        kind = AtkKind.Leap, target = BoardSlots.Center(target), windup = raiseTime, active = 0.8f, recover = 1.7f,
-                        damage = 38f, poise = 70f, radius = 3f, squares = Clip(squares),
+                        kind = AtkKind.Leap, target = BoardSlots.Center(target), windup = raiseTime, active = 0.8f, recover = sweepAfter ? 0.15f : 1.7f,
+                        damage = Balance.D.megatronLeapDamage, poise = 70f, radius = 1.5f * GameManager.TileSize, squares = Clip(squares),
                     };
                     break;
                 }
@@ -356,7 +394,7 @@ namespace KingLastPiece
                         plan = new AttackPlan
                         {
                             kind = AtkKind.Leap, target = BoardSlots.Center(mid), windup = raiseTime, active = 0.9f, recover = 0.25f,
-                            damage = 20f, poise = 40f, radius = 3f, squares = Clip(BlockOf(mid, 1)),
+                            damage = 20f, poise = 40f, radius = 1.5f * GameManager.TileSize, squares = Clip(BlockOf(mid, 1)),
                         };
                         break;
                     }
@@ -402,6 +440,65 @@ namespace KingLastPiece
                     break;
                 }
 
+                case Pattern.PawnWall:
+                {
+                    // Fists driven into the board, then heaved up: a wall of pawns rises across the whole line in front of
+                    // it, then is shoved one line toward the King each beat (three beats). Every wall leaves one gap, which
+                    // moves at most one square from beat to beat: step through it.
+                    if (stepIndex == 0)
+                    {
+                        FrameToKing(out var rel);
+                        wallRow = 2;
+                        int b = Mathf.Clamp(Dot(rel, right), -BoardSlots.Size, BoardSlots.Size);
+                        // The first gap off his own file, so he has to move to find it.
+                        wallGap = b + (Random.value < 0.5f ? -2 : 2);
+                        for (int k = 1; k <= 3; k++) queue.Add((Pattern.PawnWall, k));
+                        settle = true;
+                        raiseTime = 1.0f * wf;
+                    }
+                    else
+                    {
+                        wallRow++;
+                        wallGap += Random.Range(-1, 2);
+                        raiseTime = 0.7f * wf;
+                    }
+                    lockFacing = true;
+                    var line = new List<Vector2Int>();
+                    for (int b = -BoardSlots.Size; b <= BoardSlots.Size; b++) if (BoardSlots.OnBoard(S(wallRow, b))) line.Add(S(wallRow, b));
+                    // Keep the gap on the board.
+                    int lo = int.MaxValue, hi = int.MinValue;
+                    foreach (var s in line) { int b = Dot(s - center, right); lo = Mathf.Min(lo, b); hi = Mathf.Max(hi, b); }
+                    if (line.Count > 0) wallGap = Mathf.Clamp(wallGap, lo, hi);
+                    line.Remove(S(wallRow, wallGap));
+                    plan = Zone(raiseTime, stepIndex == 0 ? 0.2f : 0.12f, stepIndex < 3 ? 0.05f : 1.3f, 22f, 40f, line, S(wallRow, wallGap));
+                    break;
+                }
+
+                case Pattern.Prison:
+                {
+                    if (stepIndex == 0)
+                    {
+                        // Arms flung wide, then clapped in: pawns rise on the ring two squares round the King, all but one
+                        // (the way out), and stand there as walls...
+                        FrameToKing(out _);
+                        prisonTarget = KingSquare;
+                        var ring = new List<Vector2Int>(Ring(prisonTarget, 2));
+                        var exit = ring.Count > 0 ? ring[Random.Range(0, ring.Count)] : prisonTarget;
+                        ring.Remove(exit);
+                        queue.Insert(0, (Pattern.Prison, 1));
+                        raiseTime = 1.1f * wf;
+                        plan = Zone(raiseTime + Random.Range(0f, 0.3f), 0.2f, 0.05f, 16f, 30f, ring, prisonTarget);
+                        settle = lockFacing = true;
+                        break;
+                    }
+                    // ...then both fists, overhead, crash down on everything inside the ring.
+                    lockFacing = true;
+                    smashTarget = prisonTarget;
+                    raiseTime = 1.6f * wf;
+                    plan = Zone(raiseTime, 0.16f, 1.4f, 30f, 55f, BlockOf(prisonTarget, 1), prisonTarget);
+                    break;
+                }
+
                 default: // Storm
                 {
                     if (stepIndex == 0)
@@ -437,6 +534,8 @@ namespace KingLastPiece
             if (!settle && lockFacing && !reaim) settleFromRot = lockRot;
             advanceTo = settleTo + new Vector3(fwd.x, 0f, fwd.y) * (GameManager.TileSize * advance);
             cooldown = 99f;   // the chain decides when it ends (ContinueCombo)
+            if (Swept) PlanPasses();
+            else ClearPasses();
         }
 
         AttackPlan Zone(float windup, float active, float recover, float damage, float poise, IEnumerable<Vector2Int> squares, Vector2Int focus) =>
@@ -453,7 +552,11 @@ namespace KingLastPiece
         protected override void Update()
         {
             base.Update();
-            if (state == EState.Stagger || state == EState.Dead) queue.Clear();
+            if (state == EState.Stagger || state == EState.Dead)
+            {
+                queue.Clear();
+                prisonWall.Clear();
+            }
 
             if (!IsDead && state != EState.Spawning)
             {
@@ -487,7 +590,8 @@ namespace KingLastPiece
                 if (prevState == EState.Spawning) Landed();
             }
 
-            TickWheelStrike();
+            TickPasses();
+            TickPawnWalls();
             TickRig(Time.deltaTime);
             PushKingOffFeet();
             prevState = state;
@@ -520,11 +624,11 @@ namespace KingLastPiece
         /// <summary>The arms stick straight out to the sides: their angles off the body's facing.</summary>
         static readonly float[] ArmAngles = { 90f, -90f };
 
-        /// <summary>A square's warning lights this long before an arm reaches it, filling red as the arm comes.</summary>
+        /// <summary>The wheel's square warnings light this long before an arm reaches them (its turn is long).</summary>
         const float WarnLead = 0.8f;
 
-        /// <summary>One arm passing over one square: when (seconds from the wind-up's start) and its warning.</summary>
-        class WheelPass
+        /// <summary>An arm (or the charging body) passing over one square: when (seconds from the wind-up's start) and its warning.</summary>
+        class Pass
         {
             public Vector2Int square;
             public float time;
@@ -532,39 +636,64 @@ namespace KingLastPiece
             public bool done;
         }
 
-        readonly List<WheelPass> wheelPasses = new List<WheelPass>();
-        float wheelPrevYaw, wheelNextHit;
+        readonly List<Pass> passes = new List<Pass>();
+        float wheelPrevYaw, nextHitAt;
 
-        protected override bool DrawsOwnTelegraph => current == Pattern.Wheel && step == 1;
+        protected override bool DrawsOwnTelegraph => Swept;
+
+        /// <summary>Seconds of the current swept attack so far, from the start of its wind-up.</summary>
+        float SweptNow => state == EState.Windup ? stateTime : plan.windup + stateTime;
 
         /// <summary>
-        /// The wheel's sweep, square by square: each square's warning lights <see cref="WarnLead"/> s before an arm
-        /// reaches it and fills as the arm comes; when the arm passes, the square flares and goes out, and the King is hit
-        /// if he stands on it. Both arms pass over every square once in the full turn, each pass warned on its own.
+        /// A swept attack (wheel, sweeps, charge): seconds until the pass over the King's square — the moment that square
+        /// is struck, its warning full and its white cue timed on (∞ when nothing is coming his way).
         /// </summary>
-        void TickWheelStrike()
+        public override float TimeToImpact
         {
-            bool sweeping = !IsDead && current == Pattern.Wheel && step == 1 && (state == EState.Windup || state == EState.Attack);
+            get
+            {
+                if (!Swept || (state != EState.Windup && state != EState.Attack)) return base.TimeToImpact;
+                if (Player == null || Player.IsDead) return float.PositiveInfinity;
+                float now = SweptNow, best = float.PositiveInfinity;
+                foreach (var pass in passes)
+                {
+                    if (pass.done || pass.time - now >= best) continue;
+                    if (SquaresGap(new[] { pass.square }, Player.FlatPos) <= Player.Radius) best = Mathf.Max(0f, pass.time - now);
+                }
+                return best;
+            }
+        }
+
+        /// <summary>
+        /// A swept attack, square by square: each square's warning fills toward the moment the arm (or body) reaches it —
+        /// the sweeps' and the charge's all light up as the wind-up starts, the wheel's <see cref="WarnLead"/> s ahead —
+        /// and turns white for the perfect dodge's window of that moment; when it is reached the square flares and goes out,
+        /// and the King is hit if he stands on it (once per attack; the wheel's two arms can each catch him).
+        /// </summary>
+        void TickPasses()
+        {
+            bool sweeping = !IsDead && Swept && (state == EState.Windup || state == EState.Attack);
             if (!sweeping)
             {
-                ClearWheelPending();
+                ClearPasses();
                 return;
             }
-            if (state == EState.Windup && prevState != EState.Windup) PlanWheelPasses();
-            float now = state == EState.Windup ? stateTime : plan.windup + stateTime;
-            wheelPrevYaw = state == EState.Attack ? WheelYaw(stateTime / Mathf.Max(0.01f, plan.active)) : 0f;
-            if (state == EState.Attack && prevState != EState.Attack) Sfx.Play("THR_Swing_Loop", transform.position);
+            bool wheel = current == Pattern.Wheel;
+            float now = SweptNow;
+            wheelPrevYaw = wheel && state == EState.Attack ? WheelYaw(stateTime / Mathf.Max(0.01f, plan.active)) : 0f;
+            if (wheel && state == EState.Attack && prevState != EState.Attack) Sfx.Play("THR_Swing_Loop", transform.position);
 
             bool struck = false;
-            foreach (var pass in wheelPasses)
+            foreach (var pass in passes)
             {
                 if (pass.done) continue;
-                if (pass.warning == null && now >= pass.time - WarnLead)
-                    pass.warning = Telegraph.Squares(new[] { pass.square }, WarnLead, pass.square);
-                if (pass.warning != null) pass.warning.SetProgress((now - (pass.time - WarnLead)) / WarnLead);
+                float from = wheel ? pass.time - WarnLead : 0f, lead = pass.time - from;
+                if (pass.warning == null && now >= from)
+                    pass.warning = Telegraph.Squares(new[] { pass.square }, lead, pass.square);
+                if (pass.warning != null) pass.warning.SetTiming((now - from) / Mathf.Max(0.01f, lead), pass.time - now);
                 if (state != EState.Attack || now < pass.time) continue;
 
-                // The arm is over the square now.
+                // The arm (or the body) is over the square now.
                 pass.done = true;
                 if (pass.warning != null) Destroy(pass.warning.gameObject);
                 pass.warning = null;
@@ -573,38 +702,99 @@ namespace KingLastPiece
                 Effects.Sparks(c + Vector3.up * 0.4f, new Color(0.7f, 0.12f, 0.05f), 3, 3f);
                 struck = true;
 
-                if (Player == null || Player.IsDead || Time.time < wheelNextHit) continue;
+                if (Player == null || Player.IsDead || Time.time < nextHitAt) continue;
                 float gap = SquaresGap(new[] { pass.square }, Player.FlatPos);
                 if (gap <= Player.Radius)
                 {
                     if (Player.TakeHitFrom(this, plan.damage, plan.poise))
                     {
-                        wheelNextHit = Time.time + 0.5f;
+                        nextHitAt = wheel ? Time.time + 0.5f : float.PositiveInfinity;
                         Sfx.Play("HIT_Heavy", Player.transform.position + Vector3.up);
                     }
                 }
                 else if (gap <= Player.Radius + PlayerController.NearMissMargin) Player.NotifyNearMiss(this);
             }
-            if (struck) Game.Rig.Shake(0.06f);
+            if (struck) Game.Rig.Shake(wheel ? 0.06f : 0.12f);
         }
 
-        /// <summary>When each arm reaches each struck square, from the turn's steady pace and the facing it settles into.</summary>
-        void PlanWheelPasses()
+        /// <summary>
+        /// When the arm (or body) reaches each struck square, in the frame the body settles into (<see cref="settleTo"/>,
+        /// <see cref="lockRot"/>): the wheel's arms by the turn's steady pace; the sweeps' fists along the very curve the rig
+        /// drives them on (<see cref="SweepHand"/>); the charge's front edge as the body runs forward. Called as the attack starts.
+        /// </summary>
+        void PlanPasses()
         {
-            ClearWheelPending();
-            wheelNextHit = 0f;
+            ClearPasses();
+            nextHitAt = 0f;
             if (plan.squares == null) return;
             var inv = Quaternion.Inverse(lockRot);
             foreach (var sq in plan.squares)
             {
-                Vector3 l = inv * (BoardSlots.Center(sq) - FlatPos);
+                Vector3 l = inv * (BoardSlots.Center(sq) - settleTo);
                 float phi = Mathf.Atan2(l.x, l.z) * Mathf.Rad2Deg;
-                foreach (float arm in ArmAngles)
+                if (current == Pattern.Wheel)
                 {
-                    float turn = Mathf.Repeat(phi - (WheelFrom + arm), 360f);
-                    wheelPasses.Add(new WheelPass { square = sq, time = plan.windup + plan.active * turn / WheelTurn });
+                    foreach (float arm in ArmAngles)
+                    {
+                        float turn = Mathf.Repeat(phi - (WheelFrom + arm), 360f);
+                        passes.Add(new Pass { square = sq, time = plan.windup + plan.active * turn / WheelTurn });
+                    }
+                    continue;
+                }
+                float a = current == Pattern.Charge ? ChargeReach(l.z / GameManager.TileSize) : SweepReach(phi);
+                passes.Add(new Pass { square = sq, time = plan.windup + plan.active * a });
+            }
+        }
+
+        /// <summary>
+        /// The sweep's progress (0–1 of its active part) when a fist first comes round to angle <paramref name="phi"/>
+        /// (degrees off the facing): the earlier of the two fists for the double sweep.
+        /// </summary>
+        float SweepReach(float phi)
+        {
+            bool both = current == Pattern.DoubleSweep;
+            const int Samples = 48;
+            float best = 1f;
+            for (int i = 0; i < 2; i++)
+            {
+                int sd = Side(i);
+                if (!both && sd != side) continue;
+                // The fist swings from its own side (+sd) across to the other: the first sample at or past phi.
+                float prev = 0f;
+                for (int k = 0; k <= Samples; k++)
+                {
+                    float a = k / (float)Samples;
+                    Vector3 h = SweepHand(sd, both, a);
+                    float ang = Mathf.Atan2(h.x, h.z) * Mathf.Rad2Deg;
+                    if (sd * ang <= sd * phi)
+                    {
+                        // Between the previous sample and this one.
+                        float hit = k == 0 ? 0f : Mathf.Lerp(prev, a, 0.5f);
+                        best = Mathf.Min(best, hit);
+                        break;
+                    }
+                    prev = a;
                 }
             }
+            return best;
+        }
+
+        /// <summary>
+        /// The charge's progress (0–1) when the body's front edge (1.5 squares ahead of its middle) reaches the near edge
+        /// of a square <paramref name="ahead"/> squares in front of where it set off (squares it cannot reach: at the end).
+        /// </summary>
+        float ChargeReach(float ahead)
+        {
+            float need = ahead - 2f;
+            if (need <= 0f) return 0f;
+            if (advance <= 0 || need >= advance) return 1f;
+            float target = need / advance, lo = 0f, hi = 1f;
+            for (int k = 0; k < 20; k++)
+            {
+                float mid = (lo + hi) * 0.5f;
+                if (PoseTrack.Curve(Ease.InOut, mid) < target) lo = mid; else hi = mid;
+            }
+            return hi;
         }
 
         static float SquaresGap(Vector2Int[] squares, Vector3 p)
@@ -620,22 +810,70 @@ namespace KingLastPiece
             return Mathf.Sqrt(best);
         }
 
-        void ClearWheelPending()
+        void ClearPasses()
         {
-            foreach (var pass in wheelPasses) if (pass.warning != null) Destroy(pass.warning.gameObject);
-            wheelPasses.Clear();
+            foreach (var pass in passes) if (pass.warning != null) Destroy(pass.warning.gameObject);
+            passes.Clear();
         }
 
         protected override void OnDestroy()
         {
-            ClearWheelPending();
+            ClearPasses();
+            foreach (var p in wallPawns) if (p != null) p.Sink();
             base.OnDestroy();
         }
 
-        /// <summary>The King walks under the body but not through its feet (rolls pass through, like every body).</summary>
+        readonly List<WallPawn> wallPawns = new List<WallPawn>();
+
+        /// <summary>
+        /// The pawn wall's and the prison's pawns burst up as their squares are struck (the end of the strike: the fists'
+        /// heave or clap). A wall's pawns sink after a moment; the prison's stand — and the King cannot walk or roll through
+        /// them — until its smash has landed.
+        /// </summary>
+        void TickPawnWalls()
+        {
+            bool wallStep = current == Pattern.PawnWall || (current == Pattern.Prison && step == 0);
+            if (!IsDead && wallStep && state == EState.Attack && !pawnsRisen && stateTime >= plan.active && plan.squares != null)
+            {
+                pawnsRisen = true;
+                bool prison = current == Pattern.Prison;
+                if (prison) prisonWall.Clear();
+                foreach (var s in plan.squares)
+                {
+                    var p = WallPawn.Raise(s, prison ? float.PositiveInfinity : 0.45f);
+                    if (!prison) continue;
+                    wallPawns.Add(p);
+                    prisonWall.Add(s);
+                }
+                Sfx.Play("ROOK_Slam", BoardSlots.Center(plan.squares.Length > 0 ? plan.squares[0] : MySquare));
+            }
+
+            // The prison stands through its smash and a moment after.
+            bool standing = !IsDead && current == Pattern.Prison && (step == 0 || state != EState.Recover || stateTime < 0.2f)
+                && state != EState.Stagger && state != EState.Move;
+            if (!standing && (prisonWall.Count > 0 || wallPawns.Count > 0))
+            {
+                foreach (var p in wallPawns) if (p != null) p.Sink();
+                wallPawns.Clear();
+                prisonWall.Clear();
+            }
+            if (prisonWall.Count == 0 || Player == null || Player.IsDead) return;
+
+            // Walls: the King is kept out of the ring's squares (pushed back out the nearest side).
+            float h = GameManager.TileSize * 0.5f + Player.Radius;
+            foreach (var s in prisonWall)
+            {
+                Vector3 d = Player.FlatPos - BoardSlots.Center(s);
+                float px = h - Mathf.Abs(d.x), pz = h - Mathf.Abs(d.z);
+                if (px <= 0f || pz <= 0f) continue;
+                Player.transform.position += px < pz ? new Vector3(Mathf.Sign(d.x) * px, 0f, 0f) : new Vector3(0f, 0f, Mathf.Sign(d.z) * pz);
+            }
+        }
+
+        /// <summary>The King walks under the body but not through its feet (rolls and the heavy rush pass through, like every body).</summary>
         void PushKingOffFeet()
         {
-            if (IsDead || Player == null || Player.IsDead || Player.IsDodging || state == EState.Spawning) return;
+            if (IsDead || Player == null || Player.IsDead || Player.PassesThroughPieces || state == EState.Spawning) return;
             const float FootRadius = 0.65f;
             for (int l = 0; l < 4; l++)
             {
@@ -669,7 +907,7 @@ namespace KingLastPiece
         public static readonly Pattern[] AllPatterns =
         {
             Pattern.Charge, Pattern.Smash, Pattern.Sweep, Pattern.Drop, Pattern.Sit, Pattern.Wheel,
-            Pattern.Promotion, Pattern.DoubleSweep, Pattern.QueenLines, Pattern.Storm,
+            Pattern.Promotion, Pattern.DoubleSweep, Pattern.QueenLines, Pattern.Storm, Pattern.PawnWall, Pattern.Prison,
         };
 
         /// <summary>Lab: start a pattern now (its follow-ups included), whatever the AI would pick.</summary>
@@ -688,7 +926,7 @@ namespace KingLastPiece
             get
             {
                 int n = 0;
-                foreach (var pass in wheelPasses) if (pass.warning != null) n++;
+                foreach (var pass in passes) if (pass.warning != null) n++;
                 return n;
             }
         }

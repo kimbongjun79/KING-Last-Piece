@@ -1,0 +1,167 @@
+{
+  "_readme": "전투 밸런스 시트. 숫자만 고치고 저장하면 다음 라운드 시작 / 연습장 초기화(C) 때 적용됩니다. 키 이름은 바꾸지 마세요. 키를 지우면 코드 기본값(Balance.cs)을 씁니다. 항목 설명: GDD king-balance-sheet",
+
+  "twoStage": {
+    "_note": "2단계 체간(취약 -> 파괴). 체간이 다 닳으면 '취약', 취약 중 강공격/반격이 닿으면 '파괴(기절)'. normalMode/endlessMode/labModes로 어느 모드에 적용할지 정함.",
+    "normalMode": true,
+    "endlessMode": false,
+    "labModes": true,
+    "vulnerableDamageMultiplier": 1.2,
+    "timeoutRestorePercent": 0.25,
+    "pushDistance": 0.35,
+    "bossVulnerableSeconds": 6.0,
+    "stunnedDamageMultiplier": 1.0,
+    "noRegenWhileAttacking": true
+  },
+
+  "breakDamage": {
+    "_note": "체간 파괴 순간 한 번 들어가는 고정 피해. 대상 최대 체력의 비율. 방어/배율/치명타 무시.",
+    "piecePercent": 0.25,
+    "bossPercent": 0.08
+  },
+
+
+  "damageFx": {
+    "_note": "기물 손상 연출(2단계 체간이 켜진 모드에서만). 취약/기절 중 은빛 금, 파괴 시 외피 파편(기물당 maxChipSteps번까지, 영구). chipAreaPercent: 한 번에 떨어지는 외피 비율(원본 표면 대비).",
+    "enabled": true,
+    "crackGrowSeconds": 0.25,
+    "crackFadeSeconds": 0.4,
+    "crackCountMin": 12,
+    "crackCountMax": 16,
+    "crackSteps": 9,
+    "crackWidth": 0.0055,
+    "crackPulseSeconds": 1.2,
+    "chipAreaPercent": 0.2,
+    "chipMinPieces": 2,
+    "chipMaxPieces": 3,
+    "maxChipSteps": 3,
+    "debrisForce": 1.3
+  },
+  "player": {
+    "_note": "기본 공격 스타일(로열 앙상블) 기준. 타는 1~4타. 피해는 공격력 배율 적용 전 값, 체간은 체간 피해 배율 적용 전 값. comboKeepSeconds: 회피가 끝난 뒤 이 시간 안에 약공격을 누르면 끊긴 콤보의 다음 타로 이어짐(0이면 끔). 강공격(돌진 양날베기)은 누르고 있으면 차징: heavyChargeMin초 이상 모아야 나가고(일찍 떼면 최소 차징에서 발동), heavyChargeMax초에서 최대. 차징 중 초당 heavyChargeDrain 기력 소모, 발동 시 소모 없음. 돌진 거리 heavyDashMin~heavyDashMax, 피해 heavyDamage~heavyDamageMax, 체간 heavyPosture~heavyPostureMax(모두 차징 비례: 최소 차징은 체간용, 최대 차징은 피해용). heavyPathWidth: 돌진 경로 베기 폭(절반), heavyRange/heavyArc: 돌진 끝 X베기 거리/각도(공격 범위 스탯 적용 전).",
+    "staminaRegen": 54,
+    "staminaDelay": 0.5,
+    "lightCost": [5, 5, 6, 8],
+    "lightDamage": [14, 14, 18, 20],
+    "lightPosture": [4, 4, 6, 10],
+    "heavyChargeMin": 1.0,
+    "heavyChargeMax": 3.0,
+    "heavyChargeDrain": 26.667,
+    "heavyDashMin": 3.5,
+    "heavyDashMax": 8.5,
+    "heavyDamage": 70,
+    "heavyDamageMax": 300,
+    "heavyPosture": 40,
+    "heavyPostureMax": 55,
+    "heavyPathWidth": 1.1,
+    "heavyRange": 3.2,
+    "heavyArc": 150,
+    "comboKeepSeconds": 0.5
+  },
+
+  "counter": {
+    "_note": "회피 후 반격. 보스 체간 피해는 보스 최대 체간 대비 비율(0.15 = 15%). bossVulnerableDamage: 취약 상태의 보스에게 반격하면 이 피해로 체간이 파괴됨. 반격은 범위 안 모든 적에게 들어감: closeAreaRadius/closeAreaArc = 근접 반격 범위(킹 앞, 반경은 공격 범위 스탯 적용 전), rangedHalfWidth = 원거리 검기가 지나가며 베는 폭(절반).",
+    "closeRangeRatio": 1.3,
+    "bossClose": { "damage": 60, "posturePercent": 0.45 },
+    "bossRanged": { "damage": 40, "posturePercent": 0.30 },
+    "bossVulnerableDamage": 120,
+    "throwSwingDamage": 25,
+    "throwSwingPosture": 20,
+    "throwLandingDamage": 80,
+    "throwLandingPosture": 50,
+    "closeAreaRadius": 3.6,
+    "closeAreaArc": 200,
+    "rangedHalfWidth": 1.6
+  },
+
+  "pawn":   { "health": 250, "posture": 24, "exposedSeconds": 6.0, "launchForce": 7.5, "flinchSeconds": 0.4, "kingRatio": 0.8 },
+  "knight": { "health": 660, "posture": 48, "exposedSeconds": 6.0, "launchForce": 6.5, "flinchSeconds": 0.35, "kingRatio": 1.2 },
+  "bishop": { "health": 660, "posture": 48, "exposedSeconds": 6.0, "launchForce": 6.5, "flinchSeconds": 0.35, "kingRatio": 1.2 },
+  "rook":   { "health": 950, "posture": 72, "exposedSeconds": 5.0, "launchForce": 4.8, "flinchSeconds": 0.3, "kingRatio": 1.26 },
+
+  "pieceRecovery": {
+    "_note": "일반 기물 체간 회복. 맞은 뒤 delaySeconds가 지나면 percentPerSecond(최대 체간 대비 초당 비율)로 느리게 회복, fastAfterSeconds 동안 맞지 않으면 fastPercentPerSecond로 매우 빠르게 회복. exposedSeconds(위 기물 항목)는 2단계에서 '취약' 지속 시간(기절과 별개).",
+    "delaySeconds": 1.0,
+    "percentPerSecond": 0.04,
+    "fastAfterSeconds": 4.0,
+    "fastPercentPerSecond": 0.6,
+    "immunitySeconds": 2.0
+  },
+
+  "stun": {
+    "_note": "기절 시간(초), 모든 모드 공통. pieceSeconds: 일반 기물 — 2단계는 체간 파괴 후, 2단계가 꺼진 모드는 게이지가 가득 찬 뒤. 보드 위에서 세며 공중에 뜬 시간은 별도. bossSeconds: 퀸·체스메가트론.",
+    "pieceSeconds": 5.0,
+    "bossSeconds": 4.0
+  },
+
+  "queen":    { "health": 1400, "posture": 120, "scale": 1.15 },
+
+  "queenPatterns": {
+    "_note": "퀸 패턴(일반·다크 공용, 다크는 등급 피해·속도 배율이 추가로 곱해지고 dark* 키로 강화). 4연 돌진(dash*): 킹을 dashOvershoot m 지나 멈추는 돌진을 dashCount회, 매번 킹 쪽 8방향으로 다시 겨눔. 칸 비(rain*): rainWaves파, 킹 주변 rainRadius칸 안의 rainShare 비율(킹 칸 강제 아님). 체크메이트: 킹 칸 8방향 줄. 체크 2단(check*): 퀸 8방향 줄 끝까지 -> 이어서 나머지 칸 전체. 숙청(purge*): 판 밖으로 나가 무작위 purgeSafeSquares칸만 빼고 전체. 줄 쓸기(sweep*): 판 밖으로 나가 직선 줄을 한 줄씩, 이어서 대각선을 한 줄씩. 숙청·줄 쓸기 뒤 킹에게 도약(returnLeap*). 숙청·줄 쓸기는 체력 lateHealth 이하에서만, lateCooldown초마다 번갈아 나옴. 다크: 체크 3단(darkCheckThird*: 나머지 칸 다음 퀸 8방향 줄 한 번 더, darkCheckFeintChance 확률로 낚시=보라빛 예고 + 킹 가로·세로줄 환영 돌진), 추격 돌진 darkDashCount회 + 멈춘 자리 내려찍기(darkDashSlam*, 주변 darkDashSlamRing칸), 비 darkRainWaves파(마지막 파는 킹 칸 포함), 2단 숙청(이웃한 안전칸 2개 -> darkPurgeShiftWindup초 뒤 그중 하나도 터짐), 교차 줄 쓸기(가로·세로 한 줄씩 동시에), 포크(darkFork*: 킹 칸 십자 도약 -> 킹 쪽 대각선 두 줄 환영 돌진). 피해는 기본값(배율 전), windup은 예고 시간(초).",
+    "dashCount": 4,
+    "dashDamage": 18,
+    "dashWindup": 0.7,
+    "dashFollowWindup": 0.5,
+    "dashOvershoot": 4.0,
+    "dashRest": 3.0,
+    "rainWaves": 3,
+    "rainRadius": 4,
+    "rainShare": 0.6,
+    "rainDamage": 16,
+    "rainWindup": 1.0,
+    "rainFollowWindup": 0.72,
+    "checkmateDamage": 22,
+    "checkmateWindup": 1.35,
+    "checkDamage": 20,
+    "checkWindup": 1.15,
+    "checkSecondDamage": 20,
+    "checkSecondWindup": 0.8,
+    "purgeSafeSquares": 2,
+    "purgeDamage": 30,
+    "purgeWindup": 3.0,
+    "sweepDamage": 20,
+    "sweepLeadWindup": 1.4,
+    "sweepLineWindup": 0.4,
+    "sweepStageGap": 0.8,
+    "returnLeapDamage": 20,
+    "returnLeapWindup": 0.75,
+    "lateHealth": 0.5,
+    "lateCooldown": 18,
+    "darkCheckThirdWindup": 0.8,
+    "darkCheckThirdDamage": 20,
+    "darkCheckFeintChance": 0.3,
+    "darkDashCount": 5,
+    "darkDashSlamRing": 1,
+    "darkDashSlamWindup": 0.6,
+    "darkDashSlamDamage": 20,
+    "darkRainWaves": 4,
+    "darkPurgeShiftWindup": 0.9,
+    "darkPurgeShiftDamage": 30,
+    "darkForkLeapWindup": 0.9,
+    "darkForkLeapDamage": 22,
+    "darkForkWindup": 0.55,
+    "darkForkDamage": 20,
+    "darkForkSpeed": 22
+  },
+  "megatron": { "health": 6000, "posture": 240 },
+
+  "boss": {
+    "_note": "보스 공통. 체력이 낮을수록 체간 회복이 느려짐: 체력 비율 >= regenHealthFloor[i] 이면 regenMultiplier[i] 배. postureFastAfterSeconds 동안 체간 피해가 없으면 postureFastPercentPerSecond로 매우 빠르게 회복(체력 배율 무관).",
+    "postureRegenDelaySeconds": 1.5,
+    "postureRegenPercentPerSecond": 0.015,
+    "postureFastAfterSeconds": 5.0,
+    "postureFastPercentPerSecond": 0.25,
+    "stunImmunitySeconds": 5.0,
+    "regenHealthFloor": [0.75, 0.5, 0.0],
+    "regenMultiplier": [1.0, 0.66, 0.33]
+  },
+
+  "juggle": { "maxHits": 5 },
+
+  "megatronLeapDamage": 36,
+
+  "world": {
+    "_note": "normalBoardScale: 체스판 칸 크기 배율(기본 칸 2m) — 일반 모드와 무쌍 모드 공통(훈련소는 2m 그대로). 무쌍 판을 바꾸면 탁자 위 시계 위치(EndlessMode 씬, 정적 오브젝트)를 KING ▸ Setup 룩 패스로 다시 맞춰야 함. 기물 크기(일반 모드만)는 각 기물의 kingRatio(킹 키 대비 높이, 0.8 = 킹의 80%), 퀸은 scale(배율)로 정함. 체스메가트론은 칸 크기를 따라 커지고(3×3칸 유지) 킹은 그대로. 씬을 다시 시작해야 적용.",
+    "normalBoardScale": 1.3
+  }
+}

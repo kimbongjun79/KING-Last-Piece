@@ -11,8 +11,8 @@ namespace KingLastPiece
     /// <item>Empowered ("dark") pieces from round 11: one tier-1 pawn first, then a growing share — about half the army
     /// by round 29 — with higher tiers and bigger pieces joining over time. Past round 30 the spare budget empowers
     /// pieces further.</item>
-    /// <item>Every 10th round is a boss round with queens only: 10 a queen, 20 a dark I queen, 30 dark II, 40 two queens,
-    /// 50 two dark I queens… Her summons at half health grow with the boss count.</item>
+    /// <item>Every 10th round is a boss round with queens only: 10 a queen, 20 and 30 the Dark queen (always tier II),
+    /// 40 two queens, 50 two Dark queens… Her summons at half health grow with the boss count.</item>
     /// <item>Every 40 rounds all pieces gain health; every 20 rounds the board grows a ring of squares.</item>
     /// </list>
     /// </summary>

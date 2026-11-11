@@ -5,28 +5,41 @@ namespace KingLastPiece
     /// <summary>
     /// Bishop: glides along diagonals to the nearest square on one of the King's diagonals (from 2 squares out up to the
     /// far edge), then charges down that diagonal through the King's square to the board edge.
-    /// Dark I: after the charge it turns and charges straight back to where it started. Dark II: it may instead hold
-    /// its square and strike both of its diagonals end to end at once.
+    /// Dark: its charges come in chains of two, like the rook's. When the King gets out of the first (rolling, or
+    /// walking off its diagonal), the bishop stops level with where he was and at once winds up a charge down the
+    /// diagonal his way. The second may be a feint (30%): the very same charge warning, faintly violet, while phantoms
+    /// from the squares beside it charge the diagonals either side of its own and it stays put — the King is safe where
+    /// he is. The chain runs all its charges, landed or dodged (perfectly too); after it the bishop stands still for 2 seconds. And
+    /// (at most every 25 s) it charges up on its square for 3.2 seconds and strikes every square of its colour — one
+    /// straight step onto the other colour clears it.
     /// </summary>
     public class BishopEnemy : EnemyBase
     {
-        bool wasReady, returnLeg, lastZone;
+        bool wasReady;
+        const int ChainLength = 2;
+        /// <summary>Seconds it stands still after a chain.</summary>
+        const float ChainRest = 2f;
+        /// <summary>The colour strike comes at most this often.</summary>
+        const float ColourCooldown = 25f;
+        float colourReadyAt;
 
         protected override void Configure()
         {
             DisplayName = "흑색 비숍";
-            SetHealth(265f);   // ~4 light-combo cycles
+            SetHealth(Balance.D.bishop.health);
             SetRadius(0.45f);
             moveSpeed = 3.4f;
         }
 
-        protected override StaggerProfile CreateStaggerProfile() =>
-            StaggerProfile.Create(maxGauge: 40f, vulnerableDuration: 2.5f, launchForce: 6.5f, flinchDuration: 0.35f);   // one heavy (42) breaks it
+        protected override StaggerProfile CreateStaggerProfile() => Balance.Profile(Balance.D.bishop);
+        protected override float NormalModeKingRatio => Balance.D.bishop.kingRatio;
 
         protected override void Think(float dt)
         {
             UpdateSlot(BoardSlots.BishopSlots);
             FaceTowards(ToPlayer, 360f);
+            // Spent after a chain: it stands still (a long opening).
+            if (ChainResting) return;
 
             bool ready = ReadyAtAttackSlot;
             if (ready && !wasReady) Sfx.Play("BISHOP_Align", transform.position);
@@ -36,45 +49,80 @@ namespace KingLastPiece
             {
                 if (CanAttackNow)
                 {
-                    returnLeg = false;
-                    // Never the line strike twice in a row.
-                    if (EliteTier >= 2 && (lastZone = !lastZone && Random.value < 0.4f))
-                    {
-                        // Both diagonals through its square, end to end: step off them (a straight step is enough).
-                        BeginAttack(new AttackPlan
-                        {
-                            kind = AtkKind.Zone, windup = 1.2f, active = 0.12f, recover = 1.0f,
-                            damage = 20f, poise = 35f, squares = LinesOf(MySquare, false, true),
-                        });
-                    }
-                    else
-                    {
-                        returnLeg = EliteTier >= 1;
-                        Charge(BoardSlots.LineDirection(MySquare, KingSquare), FullLine, 0.9f, returnLeg ? 0.3f : 0.85f);
-                    }
                     cooldown = Random.Range(3.0f, 4.0f);
+                    Vector3 dir = BoardSlots.LineDirection(MySquare, KingSquare);
+                    bool dark = EliteTier >= 1;
+                    if (dark && Time.time >= colourReadyAt && Random.value < 0.25f)
+                    {
+                        colourReadyAt = Time.time + ColourCooldown;
+                        EndChain();
+                        ColourStrike();
+                        return;
+                    }
+                    if (dark)
+                    {
+                        BeginChain(ChainLength, ChainRest);
+                        ChainStep(dir, 0.9f);
+                        return;
+                    }
+                    EndChain();
+                    Charge(dir, FullLine, 0.9f, 0.85f);
                 }
                 return;
             }
             MoveToSlot(Gait.Diagonal, moveSpeed, dt);
         }
 
-        void Charge(Vector3 dir, float length, float windup, float recover) => BeginAttack(new AttackPlan
+        /// <summary>A long charge on its square (3.2 s), then every square of its colour at once.</summary>
+        void ColourStrike()
+        {
+            var me = MySquare;
+            int colour = (me.x + me.y) & 1;
+            var squares = new System.Collections.Generic.List<Vector2Int>();
+            for (int x = 0; x < BoardSlots.Size; x++)
+            for (int y = 0; y < BoardSlots.Size; y++)
+                if (((x + y) & 1) == colour) squares.Add(new Vector2Int(x, y));
+            BeginAttack(new AttackPlan
+            {
+                kind = AtkKind.Zone, windup = 3.2f, active = 0.15f, recover = 1.4f,
+                damage = 16f, poise = 35f, squares = squares.ToArray(),
+            });
+        }
+
+        void Charge(Vector3 dir, float length, float windup, float recover) => BeginAttack(ChargePlan(dir, length, windup, recover));
+
+        AttackPlan ChargePlan(Vector3 dir, float length, float windup, float recover) => new AttackPlan
         {
             kind = AtkKind.Dash, dir = dir, windup = windup, recover = recover,
-            length = length, speed = 20f, damage = 18f, poise = 30f, radius = 0.75f
-        });
+            length = length, speed = 20f, damage = 16f, poise = 30f, radius = 0.75f
+        };
+
+        /// <summary>One step of a Dark chain: a charge along <paramref name="dir"/>; the last step may be the feint instead.</summary>
+        void ChainStep(Vector3 dir, float windup)
+        {
+            bool last = ChainLastStep;
+            float recover = last ? 1.3f : 1.1f;
+            if (!last || Random.value >= ChainFeintChance)
+            {
+                Charge(dir, FullLine, windup, recover);
+                return;
+            }
+            var step = StepOf(dir);
+            PhantomCharges(new[] { MySquare + new Vector2Int(step.x, 0), MySquare + new Vector2Int(0, step.y) },
+                dir, windup, 20f, 16f, 30f, 0.75f);
+            BeginFeint(dir, windup, recover, 0.75f, 20f);
+        }
+
+        protected override void OnKingDodged() => ChainKingDodged();
+        protected override void OnWindup(float p) => ChainWindupEnd(p);
+        protected override void OnAttackFinished() => ChainAttackFinished();
 
         protected override bool ContinueCombo()
         {
-            if (!returnLeg) return false;
-            returnLeg = false;
-            // Straight back along the same diagonal to the square it charged from.
-            Vector3 back = AttackOrigin - FlatPos;
-            back.y = 0f;
-            if (back.magnitude < 1f) return false;
-            Charge(back, back.magnitude, 0.45f, 0.9f);
-            cooldown = Mathf.Max(cooldown, Random.Range(2.6f, 3.6f));   // a breather after the round trip
+            if (!ChainNext()) return false;
+            // His way: the diagonal from here toward him.
+            Vector3 to = ToPlayer;
+            ChainStep(new Vector3(to.x >= 0f ? 1f : -1f, 0f, to.z >= 0f ? 1f : -1f), ChainWindup);
             return true;
         }
     }

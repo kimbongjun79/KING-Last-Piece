@@ -8,14 +8,16 @@ using UnityEngine.InputSystem;
 namespace KingLastPiece
 {
     /// <summary>
-    /// Practice arena (Scenes/Practice.unity): the final combat kit (Royal Ensemble) against training dummies,
-    /// plus real pieces on demand. Keys: 1-5 spawn Pawn/Knight/Bishop/Rook/Queen, 6 the 체스메가트론 boss (7 next pattern,
-    /// 8 its second phase), X clear pieces, C reset, G invincible, I infinite stamina, H hit-stop.
+    /// Training ground (Scenes/Practice.unity): areas the King travels between from the area menu (B, then click an
+    /// area or press 1–5): dummies, sparring (1-5 spawn Pawn…Queen, E Dark tier, X clear), the 체스메가트론 (6 drop it
+    /// again, 7 next pattern, 8 second phase, F1–F8 counter previews), the item lab (T item window) and the heavy-cut
+    /// motion comparison (1-3). Everywhere: C reset the area, G invincible, I infinite stamina, H hit-stop, V board slots.
     /// A player build run with "-autoshot &lt;dir&gt;" captures regression sheets + stats (styles, dodge, stagger…).
     /// </summary>
     public class PracticeArena : MonoBehaviour
     {
         public static PracticeArena Instance { get; private set; }
+        public bool IsTutorial { get; private set; }
 
         public int StyleIndex { get; private set; } = AttackStyles.DefaultIndex;
         public bool Invincible { get; private set; }
@@ -35,8 +37,47 @@ namespace KingLastPiece
             new Vector3(0f, 0f, -5.4f),
         };
 
-        readonly TrainingDummy[] dummies = new TrainingDummy[DummySlots.Length];
-        readonly float[] respawnTimers = new float[DummySlots.Length];
+        /// <summary>The training ground's areas, in the order of the area menu.</summary>
+        public enum Area { Dummies, Sparring, Boss, Items, Motion }
+        public static readonly string[] AreaNames = { "허수아비 훈련장", "실전 대련장", "보스 훈련장", "아이템 연구소", "강공격 모션 비교" };
+        public static readonly string[] AreaLines =
+        {
+            "허수아비 6개 — 콤보 범위와 타격감",
+            "흑색 기물 소환 — 일반 · 다크 단계 선택",
+            "체스메가트론 — 패턴과 완벽한 회피 반격",
+            "아이템을 클릭해 바로 적용",
+            "강공격 모션 3안을 허수아비로 비교",
+        };
+
+        // Heavy-cut comparison: three starting spots side by side, a dummy in front of each.
+        static readonly float[] MotionX = { -5.5f, 0f, 5.5f };
+        public static readonly string[] MotionNames = { "1. 탄력형", "2. 균형형", "3. 무게형" };
+        public static readonly string[] MotionDetails =
+        {
+            "준비 0.68 · 높이 2.15 · X 0.88 · 머리 착지 0.96 · 복귀 1.32",
+            "준비 0.72 · 높이 2.40 · X 0.92 · 머리 착지 1.00 · 복귀 1.36",
+            "준비 0.75 · 높이 2.60 · X 0.97 · 머리 착지 1.05 · 복귀 1.41",
+        };
+        // The old leaping cuts, kept for comparison: the game's heavy is now the charged rush (every other area).
+        // Built in Awake: the attack styles read the balance sheet (Resources.Load), which Unity forbids while the
+        // component is being constructed — a static initializer here would run then.
+        AttackDef[] MotionTrials;
+        public static Vector3 MotionStation(int i) => new Vector3(MotionX[i], 0f, 0.5f);
+        static Vector3 MotionStart(int i) => MotionStation(i) - Vector3.forward * 2.4f;
+        static readonly Vector3[] MotionDummies =
+        {
+            MotionStation(0) + Vector3.forward * 2f, MotionStation(1) + Vector3.forward * 2f, MotionStation(2) + Vector3.forward * 2f,
+        };
+
+        public Area Current { get; private set; } = Area.Dummies;
+        /// <summary>The area menu is open: the cursor is free to click an area.</summary>
+        public bool AreaMenuOpen { get; private set; }
+        /// <summary>The leaping-cut motion tried in the comparison area (0–2).</summary>
+        public int MotionIndex { get; private set; } = 2;
+
+        Vector3[] dummyLayout = DummySlots;
+        TrainingDummy[] dummies = new TrainingDummy[0];
+        float[] respawnTimers = new float[0];
         GameManager game;
         bool automated;
         Coroutine bossCounterPreview;
@@ -49,6 +90,9 @@ namespace KingLastPiece
         void Awake()
         {
             Instance = this;
+            IsTutorial = GameManager.TutorialRequested;
+            GameManager.TutorialRequested = false;
+            MotionTrials = new[] { AttackStyles.HeavyCut(0), AttackStyles.HeavyCut(1), AttackStyles.HeavyCut(2) };
             // The scene has a baked GameManager (set to Practice); older scenes get one created here.
             GameManager.StartMode = GameManager.Mode.Practice;
             game = FindFirstObjectByType<GameManager>();
@@ -62,6 +106,12 @@ namespace KingLastPiece
 
         void Start()
         {
+            if (IsTutorial)
+            {
+                SelectStyle(AttackStyles.DefaultIndex);
+                gameObject.AddComponent<TutorialDirector>();
+                return;
+            }
             game.Player.InfiniteStamina = true;
             SelectStyle(StyleIndex);
             ResetLab();
@@ -89,9 +139,45 @@ namespace KingLastPiece
         public void ToggleItemPanel()
         {
             ItemPanelOpen = !ItemPanelOpen;
-            Cursor.lockState = ItemPanelOpen ? CursorLockMode.None : CursorLockMode.Locked;
-            Cursor.visible = ItemPanelOpen;
+            ApplyCursor();
             Sfx.Play(ItemPanelOpen ? "UI_Confirm" : "UI_Back");
+        }
+
+        /// <summary>B: opens or closes the area menu.</summary>
+        public void ToggleAreaMenu()
+        {
+            AreaMenuOpen = !AreaMenuOpen;
+            ApplyCursor();
+            Sfx.Play(AreaMenuOpen ? "UI_Confirm" : "UI_Back");
+        }
+
+        /// <summary>A window over the arena frees the cursor; with none the cursor goes back to the camera.</summary>
+        void ApplyCursor()
+        {
+            bool free = ItemPanelOpen || AreaMenuOpen;
+            Cursor.lockState = free ? CursorLockMode.None : CursorLockMode.Locked;
+            Cursor.visible = free;
+        }
+
+        /// <summary>Travels to an area: the board is cleared and set up for it, the King on its starting spot.</summary>
+        public void GoTo(Area area)
+        {
+            Current = area;
+            AreaMenuOpen = false;
+            ItemPanelOpen = area == Area.Items;
+            ApplyCursor();
+            ResetLab();
+            game.ShowBanner(AreaNames[(int)area]);
+            Sfx.Play("UI_Confirm");
+        }
+
+        /// <summary>1–3 in the comparison area: the King steps to that motion's spot and its heavy cut uses it.</summary>
+        void SelectMotion(int i)
+        {
+            MotionIndex = i;
+            game.Player.HeavyMotionTrial = MotionTrials[i];
+            game.Player.ResetForWave(MotionStart(i), 0f);
+            game.Rig.Snap();
         }
 
         /// <summary>Gives the King an item now (a held special item, or one it excludes, is refused).</summary>
@@ -123,13 +209,50 @@ namespace KingLastPiece
             else view.enabled = !view.enabled;
         }
 
+        /// <summary>C: sets the current area up again (pieces cleared, dummies back, the King on his spot).</summary>
         void ResetLab()
         {
+            Balance.Reload();
+            if (bossCounterPreview != null) { StopCoroutine(bossCounterPreview); bossCounterPreview = null; }
             game.ClearEnemies();
-            game.Player.ResetForWave(PlayerStart, 0f);
+            Megatron = null;
             RestoreBossCounterDefaults();
+            dummyLayout = Current switch
+            {
+                Area.Dummies or Area.Items => DummySlots,
+                Area.Motion => MotionDummies,
+                _ => System.Array.Empty<Vector3>(),
+            };
+            dummies = new TrainingDummy[dummyLayout.Length];
+            respawnTimers = new float[dummyLayout.Length];
+            game.Player.HeavyMotionTrial = Current == Area.Motion ? MotionTrials[MotionIndex] : null;
+            game.Player.ResetForWave(Current == Area.Motion ? MotionStart(MotionIndex) : PlayerStart, 0f);
             game.Rig.Snap();
-            for (int i = 0; i < DummySlots.Length; i++) SpawnDummy(i);
+            for (int i = 0; i < dummyLayout.Length; i++) SpawnDummy(i);
+            if (Current == Area.Boss) SpawnMegatron();
+        }
+
+        /// <summary>Reuses the arena reset and spawn helpers without enabling the developer controls.</summary>
+        public EnemyBase PrepareTutorial(bool dummy, int pawns = 0)
+        {
+            Current = Area.Sparring;
+            ResetLab();
+            game.Player.InfiniteStamina = false;
+            Vector3 ahead = game.Player.FlatPos + game.Rig.FlatForward * 4f;
+            Vector3 right = game.Rig.FlatRight;
+            if (dummy)
+            {
+                var lessonTarget = game.SpawnCustom<TrainingDummy>(PieceType.Pawn, ahead);
+                lessonTarget.PrepareForTutorial();
+                return lessonTarget;
+            }
+            EnemyBase first = null;
+            for (int i = 0; i < pawns; i++)
+            {
+                var pawn = game.SpawnEnemy(PieceType.Pawn, ahead + right * (i * 2.4f - (pawns - 1) * 1.2f));
+                if (first == null) first = pawn;
+            }
+            return first;
         }
 
         /// <summary>Drops a hostile piece on a free square of the 7th/8th rank, facing the King.</summary>
@@ -137,7 +260,9 @@ namespace KingLastPiece
         {
             string rank = type == PieceType.Pawn ? "7" : "8";
             string file = "abcdefgh".Substring(Random.Range(1, 7), 1);
-            game.SpawnEmpowered(type, SpawnTier, GameManager.SquareToWorld(file + rank));
+            // One Dark piece, as in the normal mode (a Dark queen is always tier II: see EnemyBase.Empower).
+            int tier = SpawnDark ? 1 : 0;
+            game.SpawnEmpowered(type, tier, GameManager.SquareToWorld(file + rank));
         }
 
         // ---------------------------------------------------------------- 체스메가트론 (boss test)
@@ -151,7 +276,7 @@ namespace KingLastPiece
         void RestoreBossCounterDefaults()
         {
             game.Player.BossRangedCounterVariant = 1;
-            game.Player.BossCloseCounterVariant = 0;
+            game.Player.BossCloseCounterVariant = 2;
         }
 
         /// <summary>6: clears the board (dummies too) and drops the colossus on e6, facing the King.</summary>
@@ -192,7 +317,8 @@ namespace KingLastPiece
             Vector3 front = boss.transform.forward;
             front.y = 0f;
             front.Normalize();
-            player.ResetForWave(boss.FlatPos + front * (boss.Radius + (close ? 0.75f : 4f)), 0f);
+            // Ranged: well past the close range (130% of the attack reach from the boss's edge).
+            player.ResetForWave(boss.FlatPos + front * (boss.Radius + (close ? 0.75f : 6.5f)), 0f);
             game.Rig.Snap();
             for (int frame = 0; frame < 180 && boss != null && !boss.CanBeGrabbed; frame++) yield return null;
             if (boss != null && boss.CanBeGrabbed)
@@ -203,8 +329,8 @@ namespace KingLastPiece
             bossCounterPreview = null;
         }
 
-        /// <summary>E: empowered tier of the pieces spawned with 1–5 (0 normal, 1–2 dark).</summary>
-        public int SpawnTier { get; private set; }
+        /// <summary>E: the pieces spawned with 1–5 are Dark pieces.</summary>
+        public bool SpawnDark { get; private set; }
 
         /// <summary>Removes every hostile piece but keeps the training dummies.</summary>
         void ClearPieces()
@@ -215,34 +341,34 @@ namespace KingLastPiece
 
         void SpawnDummy(int slot)
         {
-            dummies[slot] = game.SpawnCustom<TrainingDummy>(PieceType.Pawn, DummySlots[slot]);
+            dummies[slot] = game.SpawnCustom<TrainingDummy>(PieceType.Pawn, dummyLayout[slot]);
             respawnTimers[slot] = 0f;
         }
 
         void Update()
         {
-            if (automated || game == null) return;
+            if (IsTutorial || automated || game == null) return;
 
             var kb = Keyboard.current;
             if (kb != null)
             {
-                for (int i = 0; i < SpawnKeys.Length; i++)
-                    if (kb[DigitKeys[i]].wasPressedThisFrame) SpawnPiece(SpawnKeys[i]);
-                if (kb.digit6Key.wasPressedThisFrame) SpawnMegatron();
-                if (kb.digit7Key.wasPressedThisFrame) NextMegatronPattern();
-                if (kb.digit8Key.wasPressedThisFrame && Megatron != null) Megatron.DebugPhase2();
-                for (int i = 0; i < BossCounterKeys.Length; i++)
-                    if (kb[BossCounterKeys[i]].wasPressedThisFrame) PreviewBossCounter(i % 4, i >= 4);
-                if (kb.xKey.wasPressedThisFrame) ClearPieces();
-                if (kb.cKey.wasPressedThisFrame) ResetLab();
-                if (kb.hKey.wasPressedThisFrame) game.HitStopEnabled = !game.HitStopEnabled;
-                if (kb.gKey.wasPressedThisFrame) game.Player.GodMode = Invincible = !Invincible;
-                if (kb.iKey.wasPressedThisFrame) game.Player.InfiniteStamina = InfiniteStamina = !InfiniteStamina;
+                if (kb.bKey.wasPressedThisFrame) ToggleAreaMenu();
+                if (AreaMenuOpen)
+                {
+                    // The menu takes the number keys: 1–5 travel.
+                    for (int i = 0; i < AreaNames.Length; i++)
+                        if (kb[DigitKeys[i]].wasPressedThisFrame) { GoTo((Area)i); break; }
+                }
+                else
+                    AreaKeys(kb);
+
+                bool confirm = false;
+                if (kb.cKey.wasPressedThisFrame) { ResetLab(); confirm = true; }
+                if (kb.hKey.wasPressedThisFrame) { game.HitStopEnabled = !game.HitStopEnabled; confirm = true; }
+                if (kb.gKey.wasPressedThisFrame) { game.Player.GodMode = Invincible = !Invincible; confirm = true; }
+                if (kb.iKey.wasPressedThisFrame) { game.Player.InfiniteStamina = InfiniteStamina = !InfiniteStamina; confirm = true; }
                 if (kb.vKey.wasPressedThisFrame) ToggleSlotView();
-                if (kb.tKey.wasPressedThisFrame) ToggleItemPanel();
-                if (kb.eKey.wasPressedThisFrame) { SpawnTier = (SpawnTier + 1) % (EnemyBase.MaxEliteTier + 1); Sfx.Play("UI_Confirm"); }
-                if (kb.xKey.wasPressedThisFrame || kb.cKey.wasPressedThisFrame || kb.hKey.wasPressedThisFrame ||
-                    kb.gKey.wasPressedThisFrame || kb.iKey.wasPressedThisFrame) Sfx.Play("UI_Confirm");
+                if (confirm) Sfx.Play("UI_Confirm");
             }
 
             // Kept topped up — except while testing items (low-health items like Martyr's Crown need the King hurt).
@@ -251,10 +377,37 @@ namespace KingLastPiece
             if (Megatron != null && Megatron.IsDead) Megatron = null;
             for (int i = 0; i < dummies.Length; i++)
             {
-                if (Megatron != null) break;   // no dummies under the colossus's feet
                 if (dummies[i] != null && !dummies[i].IsDead) continue;
                 respawnTimers[i] += Time.deltaTime;
                 if (respawnTimers[i] > 2.5f) SpawnDummy(i);
+            }
+        }
+
+        /// <summary>The keys of the area the King is in.</summary>
+        void AreaKeys(Keyboard kb)
+        {
+            switch (Current)
+            {
+                case Area.Sparring:
+                    for (int i = 0; i < SpawnKeys.Length; i++)
+                        if (kb[DigitKeys[i]].wasPressedThisFrame) SpawnPiece(SpawnKeys[i]);
+                    if (kb.xKey.wasPressedThisFrame) { ClearPieces(); Sfx.Play("UI_Confirm"); }
+                    if (kb.eKey.wasPressedThisFrame) { SpawnDark = !SpawnDark; Sfx.Play("UI_Confirm"); }
+                    break;
+                case Area.Boss:
+                    if (kb.digit6Key.wasPressedThisFrame) SpawnMegatron();
+                    if (kb.digit7Key.wasPressedThisFrame) NextMegatronPattern();
+                    if (kb.digit8Key.wasPressedThisFrame && Megatron != null) Megatron.DebugPhase2();
+                    for (int i = 0; i < BossCounterKeys.Length; i++)
+                        if (kb[BossCounterKeys[i]].wasPressedThisFrame) PreviewBossCounter(i % 4, i >= 4);
+                    break;
+                case Area.Items:
+                    if (kb.tKey.wasPressedThisFrame) ToggleItemPanel();
+                    break;
+                case Area.Motion:
+                    for (int i = 0; i < MotionTrials.Length; i++)
+                        if (kb[DigitKeys[i]].wasPressedThisFrame) SelectMotion(i);
+                    break;
             }
         }
 
@@ -623,7 +776,8 @@ namespace KingLastPiece
             stats.AppendLine($"AutoAim\tcluster_facing={facing:0}deg(cluster 50-94, lone -70)\tcluster_hits={clusterHits}" +
                              $"\tbehind_facing_err={behindAngle:0}\tfar_facing_err={farAngle:0}(should stay ~90)\tinput_facing_err={inputAngle:0}");
 
-            // Dodge cancel: during a light wind-up, and right after the heavy's first hit (long before its old cancel point).
+            // Dodge cancel: during a light wind-up, and right after the heavy's first hit (the rush, released at the minimum
+            // charge: its lane ends when the cut lands, and the roll waits for the cut's dodge cancel point).
             game.ClearEnemies();
             player.ResetForWave(PlayerStart, 0f);
             for (int f = 0; f < 10; f++) yield return null;
@@ -634,7 +788,7 @@ namespace KingLastPiece
             bool cancelWindup = player.IsDodging;
             for (int f = 0; f < 60; f++) yield return null;
             player.Press(PlayerController.Buffered.Heavy);
-            yield return null;
+            for (int f = 0; f < 120 && player.CurrentAttack == null; f++) yield return null;
             var heavy = player.CurrentAttack;
             while (player.CurrentAttack == heavy && player.StateTime < heavy.hits[0].end + 0.03f) yield return null;
             float pressedAt = player.StateTime;
@@ -1048,8 +1202,10 @@ namespace KingLastPiece
                     AttackDef target;
                     if (row == rows - 1)
                     {
-                        target = style.heavy;
+                        // A charged heavy is built when it fires (here at the minimum charge: the button isn't held).
                         player.Press(PlayerController.Buffered.Heavy);
+                        for (int f = 0; f < 120 && player.CurrentAttack == null; f++) yield return null;
+                        target = player.CurrentAttack ?? style.heavy;
                     }
                     else
                     {

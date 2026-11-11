@@ -46,7 +46,7 @@ namespace KingLastPiece.EditorTools
         static readonly string[] Scenes =
         {
             "Assets/Scenes/NormalMode.unity", "Assets/Scenes/EndlessMode.unity",
-            "Assets/Scenes/Practice.unity", "Assets/Scenes/EffectsLab.unity",
+            "Assets/Scenes/Practice.unity",
         };
 
         static LookPass()
@@ -71,7 +71,8 @@ namespace KingLastPiece.EditorTools
             if (AssetDatabase.IsValidFolder(Dir))
                 foreach (var guid in AssetDatabase.FindAssets("t:Material", new[] { Dir }))
                     AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(guid));
-            Marble("Assets/Materials/Baked/KLP_material_0.mat", "Marble014");                    // the White King
+            Marble("Assets/Materials/Baked/KLP_material_0.mat", "Marble021", openGLNormal: true,
+                tint: new Color(0.8f, 0.8f, 0.82f));                                              // the White King, a greyer white
             foreach (var guid in AssetDatabase.FindAssets("KLP_Black_Plastic t:Material", new[] { "Assets/Materials/Baked" }))
                 Marble(AssetDatabase.GUIDToAssetPath(guid), "Marble006");                         // the black pieces
             var (lights, darks) = TileMaterials();
@@ -98,10 +99,9 @@ namespace KingLastPiece.EditorTools
                     var fit = classroom.GetComponentInChildren<ChessTableFit>(true);
                     if (fit != null)
                     {
-                        // The clock (static: it cannot move in play) and the score sheet stand beside the 무쌍 board.
-                        BoardSlots.SetSize(MusouDirector.BoardSize);
-                        fit.Fit();
-                        BoardSlots.SetSize(8);
+                        // The clock (static: it cannot move in play) and the score sheet stand beside the 무쌍 board
+                        // (its squares are the normal mode's size, not the baked 2 m).
+                        fit.Fit(MusouDirector.BoardSize * GameManager.TileSizeFor(GameManager.Mode.Endless) * 0.5f);
                         EditorUtility.SetDirty(fit);
                     }
                 }
@@ -136,23 +136,7 @@ namespace KingLastPiece.EditorTools
                 var board = Object.FindFirstObjectByType<ArenaBoard>();
                 if (board == null) return false;
                 if (path.EndsWith("NormalMode.unity")) HallLook(board);
-                if (path.EndsWith("EndlessMode.unity"))
-                {
-                    var old = Object.FindFirstObjectByType<ClassroomAmbience>();
-                    if (old != null)
-                    {
-                        var root = old.gameObject;
-                        var shadowLight = old.shadowLight;
-                        var skybox = old.skybox;
-                        Object.DestroyImmediate(old);   // serialized lighting values would override the new defaults
-                        var ambience = root.AddComponent<ClassroomAmbience>();
-                        ambience.shadowLight = shadowLight;
-                        ambience.skybox = skybox;
-                        ambience.fixtureDiffuser = ClassroomDiffuser();
-                        ambience.Apply();
-                        EditorUtility.SetDirty(ambience);
-                    }
-                }
+                if (path.EndsWith("EndlessMode.unity")) continue;   // its light, lightmaps and probe: ClassroomAreaLights
                 string cubePath = $"{probeDir}/{Path.GetFileNameWithoutExtension(path)}.exr";
                 if (!BakeBoardProbe(board, cubePath, path.EndsWith("EndlessMode.unity"))) return false;
                 EditorSceneManager.MarkSceneDirty(scene);
@@ -164,7 +148,7 @@ namespace KingLastPiece.EditorTools
             return true;
         }
 
-        static bool BakeBoardProbe(ArenaBoard board, string cubePath, bool endless)
+        internal static bool BakeBoardProbe(ArenaBoard board, string cubePath, bool endless)
         {
             var root = board.transform.Find("Board Reflection Probe");
             if (root == null)
@@ -175,17 +159,31 @@ namespace KingLastPiece.EditorTools
             root.localPosition = new Vector3(0f, 2f, 0f);
             var probe = root.GetComponent<ReflectionProbe>();
             if (probe == null) probe = root.gameObject.AddComponent<ReflectionProbe>();
-            float half = endless ? MusouDirector.BoardSize * GameManager.TileSize * 0.5f : GameManager.BoardHalf;
+            float half = (endless ? MusouDirector.BoardSize : 8) * GameManager.BaseTileSize * 0.5f;   // the baked board (refitted at runtime)
             probe.size = new Vector3(half * 2f + 2f, 8f, half * 2f + 2f);
             probe.blendDistance = 0.5f;
             probe.boxProjection = true;
             probe.resolution = 128;
             probe.hdr = true;
-            probe.intensity = endless ? 0.35f : 0.42f;
+            probe.intensity = endless ? 1f : 0.42f;   // the classroom's glossy board reflects at full strength (ClassroomAmbience.boardReflection)
             probe.importance = 2;
             probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Baked;
             var king = GameObject.Find("WhiteKing");
             bool kingActive = king != null && king.activeSelf;
+            // The lights' highlights on the board and its frame must not be imprinted: the board reflects this probe, so a
+            // baked highlight comes back as a fixed white blot on the squares wherever the camera stands.
+            var dulled = new List<Material>();
+            foreach (var r in board.GetComponentsInChildren<Renderer>(true))
+            {
+                bool floor = (r.transform.parent != null && r.transform.parent.name == "Squares") || r.name.StartsWith("Frame ") || r.name == "Hall Floor";
+                if (!floor) continue;
+                foreach (var m in r.sharedMaterials)
+                {
+                    if (m == null || !m.HasProperty("_SpecularHighlights") || m.IsKeywordEnabled("_SPECULARHIGHLIGHTS_OFF") || dulled.Contains(m)) continue;
+                    m.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                    dulled.Add(m);
+                }
+            }
             try
             {
                 // The King is animated; do not imprint a stationary ghost into the static environment.
@@ -196,7 +194,11 @@ namespace KingLastPiece.EditorTools
                     return false;
                 }
             }
-            finally { if (king != null) king.SetActive(kingActive); }
+            finally
+            {
+                if (king != null) king.SetActive(kingActive);
+                foreach (var m in dulled) m.DisableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            }
             var importer = AssetImporter.GetAtPath(cubePath) as TextureImporter;
             if (importer != null && (importer.textureShape != TextureImporterShape.TextureCube || importer.sRGBTexture))
             {
@@ -217,15 +219,17 @@ namespace KingLastPiece.EditorTools
         }
 
         /// <summary>Puts a marble set (Assets/Textures/&lt;name&gt;_2K-JPG: colour and normal map) on a piece material.</summary>
-        static void Marble(string path, string name)
+        /// <param name="openGLNormal">Use the set's OpenGL normal map (Unity's convention) instead of the DirectX one.</param>
+        /// <param name="tint">Base colour over the marble (white when not given).</param>
+        static void Marble(string path, string name, bool openGLNormal = false, Color? tint = null)
         {
             var m = AssetDatabase.LoadAssetAtPath<Material>(path);
             var color = AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Textures/{name}_2K-JPG/{name}_2K-JPG_Color.jpg");
-            var normal = AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Textures/{name}_2K-JPG/{name}_2K-JPG_NormalDX.jpg");
+            var normal = AssetDatabase.LoadAssetAtPath<Texture2D>($"Assets/Textures/{name}_2K-JPG/{name}_2K-JPG_Normal{(openGLNormal ? "GL" : "DX")}.jpg");
             if (m == null || color == null) return;
             m.SetTexture("_BaseMap", color);
             m.SetTexture("_MainTex", color);
-            m.SetColor("_BaseColor", Color.white);
+            m.SetColor("_BaseColor", tint ?? Color.white);
             m.SetFloat("_Metallic", 0f);
             m.SetFloat("_Smoothness", 0.55f);
             if (normal != null)
@@ -261,6 +265,8 @@ namespace KingLastPiece.EditorTools
                 else m.CopyPropertiesFromMaterial(light ? lightBase : darkBase);
                 m.SetFloat("_Metallic", 0f);
                 m.SetFloat("_Smoothness", light ? 0.70f : 0.68f);
+                m.SetFloat("_SpecularHighlights", 1f);
+                m.DisableKeyword("_SPECULARHIGHLIGHTS_OFF");
                 m.SetFloat("_BumpScale", 0.7f);
                 foreach (var prop in new[] { "_BaseMap", "_MainTex" })
                 {
@@ -285,7 +291,7 @@ namespace KingLastPiece.EditorTools
             {
                 var r = sq.GetComponent<Renderer>();
                 if (r == null) continue;
-                var cell = new Vector2Int(Mathf.RoundToInt(sq.localPosition.x / GameManager.TileSize), Mathf.RoundToInt(sq.localPosition.z / GameManager.TileSize));
+                var cell = new Vector2Int(Mathf.RoundToInt(sq.localPosition.x / GameManager.BaseTileSize), Mathf.RoundToInt(sq.localPosition.z / GameManager.BaseTileSize));
                 bool light = r.sharedMaterial != null && (lights.Contains(r.sharedMaterial) || r.sharedMaterial.name.Contains("BDB29E"));
                 var pool = light ? lights : darks;
                 Material pick = null;
@@ -305,7 +311,7 @@ namespace KingLastPiece.EditorTools
 
         const string ClassroomDiffuserPath = "Assets/Materials/Baked/Look/ClassroomFixtureDiffuser.mat";
 
-        static Material ClassroomDiffuser()
+        internal static Material ClassroomDiffuser()
         {
             var material = AssetDatabase.LoadAssetAtPath<Material>(ClassroomDiffuserPath);
             if (material != null) return material;
@@ -320,17 +326,22 @@ namespace KingLastPiece.EditorTools
 
         const string HallProfilePath = "Assets/Settings/HallLook.asset";
 
-        /// <summary>The dark hall's light on the arena, with its post-processing saved as a profile asset.</summary>
+        /// <summary>
+        /// The dark hall's light on the arena, with its post-processing saved as a profile asset. The scene's HallAmbience
+        /// and the profile keep the values set in the inspector: new defaults reach them through HallAmbience's look version,
+        /// not by rebuilding them here.
+        /// </summary>
         static void HallLook(ArenaBoard board)
         {
             var profile = AssetDatabase.LoadAssetAtPath<UnityEngine.Rendering.VolumeProfile>(HallProfilePath);
-            if (profile == null)
+            bool created = profile == null;
+            if (created)
             {
                 profile = ScriptableObject.CreateInstance<UnityEngine.Rendering.VolumeProfile>();
                 AssetDatabase.CreateAsset(profile, HallProfilePath);
             }
             profile.components.RemoveAll(c => c == null);
-            HallAmbience.Fill(profile);
+            if (created || profile.components.Count == 0) HallAmbience.Fill(profile);
             // The overrides live inside the profile asset (otherwise they are lost on save).
             foreach (var c in profile.components)
                 if (!AssetDatabase.Contains(c))
@@ -339,11 +350,9 @@ namespace KingLastPiece.EditorTools
                     AssetDatabase.AddObjectToAsset(c, profile);
                 }
             EditorUtility.SetDirty(profile);
-            // A fresh component each pass: the values saved in the scene would otherwise hide the current defaults.
             var hall = board.GetComponent<HallAmbience>();
-            if (hall != null) Object.DestroyImmediate(hall);
-            hall = board.gameObject.AddComponent<HallAmbience>();
-            hall.profile = profile;
+            if (hall == null) hall = board.gameObject.AddComponent<HallAmbience>();
+            if (hall.profile == null) hall.profile = profile;
             hall.Apply();
             EditorUtility.SetDirty(hall);
         }

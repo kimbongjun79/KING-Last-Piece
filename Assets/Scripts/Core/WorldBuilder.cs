@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 
 namespace KingLastPiece
 {
@@ -21,7 +22,7 @@ namespace KingLastPiece
             var wood = MaterialLib.Get(new Color(0.16f, 0.09f, 0.05f), 0.5f);
             var stone = MaterialLib.Get(new Color(0.16f, 0.16f, 0.18f), 0.15f);
             var floor = MaterialLib.Get(new Color(0.04f, 0.04f, 0.05f), 0.1f);
-            float tile = GameManager.TileSize;
+            float tile = GameManager.BaseTileSize;   // baked at the base size; ArenaBoard.FitTiles scales it per mode
 
             var squares = new GameObject("Squares").transform;
             squares.SetParent(root, false);
@@ -187,7 +188,24 @@ namespace KingLastPiece
             cam.nearClipPlane = 0.1f;
             cam.farClipPlane = 200f;
             if (cam.GetComponent<CameraRig>() == null) cam.gameObject.AddComponent<CameraRig>();
+            SharpenDistance(cam);
             return cam;
+        }
+
+        /// <summary>
+        /// Far objects (window bars, tile edges, the board's far squares at a grazing angle) shimmered and smeared: the
+        /// pipeline has no anti-aliasing at all (MSAA off, camera AA none) and textures were sampled at the default
+        /// anisotropy. SMAA (High) cleans the thin geometry; 16× anisotropic filtering keeps the marble sharp at a grazing view.
+        /// </summary>
+        static void SharpenDistance(Camera cam)
+        {
+            var data = cam.GetUniversalAdditionalCameraData();
+            if (data != null)
+            {
+                data.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+                data.antialiasingQuality = AntialiasingQuality.High;
+            }
+            Texture.SetGlobalAnisotropicFilteringLimits(16, 16);
         }
 
         /// <summary>The White King on e1, model and trails built.</summary>

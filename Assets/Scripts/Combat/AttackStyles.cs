@@ -112,6 +112,10 @@ namespace KingLastPiece
         public float sweepFrom, sweepTo;
         public bool slash;             // draw a ground crescent along the sweep (shows the real reach)
         public bool launch;            // knock non-boss pieces airborne regardless of their stagger gauge (and armor)
+        /// <summary>Iai: pieces the window passes through are only marked; they are struck when the attack's next window opens.</summary>
+        public bool mark;
+        /// <summary>The window's blow gets its own hit-stop instead of sharing the attack's single one.</summary>
+        public bool ownHitStop;
         public float kick;             // camera zoom punch on window start
         public bool sparkTrail;        // spray sparks from the crown while the window is active
         public int sparkRing;          // white sparks thrown up all around the strike area when the window opens
@@ -169,6 +173,15 @@ namespace KingLastPiece
         public bool heavy;
         /// <summary>Leaping attacks keep the facing they started with (no auto-aim turning while airborne).</summary>
         public bool lockFacing;
+        /// <summary>
+        /// Dashes through pieces: no lunge block and no body collision while it moves, and its root motion is exact (no
+        /// dynamism scaling) so the charge preview shows where it really ends.
+        /// </summary>
+        public bool pierce;
+        /// <summary>Every piece is struck at most once by the whole attack (its windows share one hit list).</summary>
+        public bool oncePerTarget;
+        /// <summary>Charge level (0–1) a charged heavy was released at; scales its effects.</summary>
+        public float charge;
         public PoseTrack pose;
         public HitWindow[] hits;
         public MoveSeg[] moves;
@@ -250,6 +263,12 @@ namespace KingLastPiece
         public System.Func<float, AttackDef> gapCloser;
         public float gapCloserMaxRange;
 
+        /// <summary>
+        /// Optional charged heavy: the heavy button is held to charge (stamina drains meanwhile) and the attack is built
+        /// for the charge level (0–1) at release. <see cref="heavy"/> stays the uncharged form.
+        /// </summary>
+        public System.Func<float, AttackDef> chargedHeavy;
+
         /// <summary>Damage per second of chaining the full light combo at the earliest cancel points.</summary>
         public float ComboDps
         {
@@ -271,8 +290,8 @@ namespace KingLastPiece
         public PoseTrack pose;
     }
 
-    /// <summary>Where a close boss counter carries the King before its single blow.</summary>
-    public enum BossClosePath { Hold, Flank, Blink, Vault }
+    /// <summary>Where a close counter carries the King before its single blow (Stay: he strikes where he stands).</summary>
+    public enum BossClosePath { Hold, Flank, Blink, Vault, Stay }
 
     /// <summary>A close boss counter: one approach, one slash, one hit on the boss.</summary>
     public sealed class BossCloseCounterMotion
@@ -285,11 +304,12 @@ namespace KingLastPiece
         public PoseTrack pose;
 
         /// <summary>Offset from the boss. Angles are measured from the side opposite the dodged attack;
-        /// every path except <see cref="BossClosePath.Hold"/> takes the short way round to that side.</summary>
+        /// every path except <see cref="BossClosePath.Hold"/> takes the short way round to that side, and
+        /// <see cref="BossClosePath.Stay"/> doesn't move at all.</summary>
         public Vector3 Offset(Vector3 back, float startAngle, float startDistance, float radius, float progress)
         {
-            float c = PoseTrack.Curve(moveEase, Mathf.Clamp01(progress));
-            float angle = path == BossClosePath.Hold ? startAngle : startAngle * (1f - c);
+            float c = path == BossClosePath.Stay ? 0f : PoseTrack.Curve(moveEase, Mathf.Clamp01(progress));
+            float angle = path == BossClosePath.Hold || path == BossClosePath.Stay ? startAngle : startAngle * (1f - c);
             float r = Mathf.Lerp(startDistance, radius, c);
             float a = angle * Mathf.Deg2Rad;
             float cos = Mathf.Cos(a), sin = Mathf.Sin(a);
@@ -353,8 +373,9 @@ namespace KingLastPiece
                 new AttackStyle
                 {
                     name = "Royal Ensemble", koName = "왕의 연무",
-                    description = "Ram in from mid range, whip R→L, whip L→R, 360° cyclone, air somersault slam; heavy is one charged diagonal cut.",
-                    lights = new[] { EnsembleSwing(1f), EnsembleSwing(-1f), EnsembleCyclone(), EnsembleMeteor() }, heavy = HeavyCut(2),
+                    description = "Ram in from mid range, whip R→L, whip L→R, 360° cyclone, air somersault slam; heavy is a charged dash ending in an X cut.",
+                    lights = new[] { EnsembleSwing(1f), EnsembleSwing(-1f), EnsembleCyclone(), EnsembleMeteor() }, heavy = RushCut(0f),
+                    chargedHeavy = RushCut,
                     gapCloser = EnsembleDash, gapCloserMaxRange = 8f,
                 },
             };
@@ -458,6 +479,68 @@ namespace KingLastPiece
             hits = new[] { new HitWindow { start = 0.14f, end = 0.34f, shape = HitShape.Circle, forward = 0.9f, range = 0.95f, damage = 10f, poise = 12f } },
             moves = new[] { new MoveSeg(0.12f, 0.34f, Mathf.Clamp(distance, 1.5f, 7.5f)) },
         };
+
+        // ---------------------------------------------------------------- charged heavy: royal rush cut
+
+        /// <summary>Pose the King coils into while charging the rush (the rush springs out of it).</summary>
+        public static BodyPose RushCrouch => P(tilt: -16f, squash: -0.28f);
+
+        /// <summary>Distance the rush covers at <paramref name="charge"/> (0–1), from the balance sheet.</summary>
+        public static float RushDistance(float charge) =>
+            Mathf.Lerp(Balance.D.player.heavyDashMin, Balance.D.player.heavyDashMax, Mathf.Clamp01(charge));
+
+        /// <summary>
+        /// Charged heavy: springs out of the charging crouch, dashes straight through everything in a lane and ends in the
+        /// paired diagonal slashes (the X) in front. Pieces passed on the way are only marked; they and every piece in the X
+        /// are struck together the moment the cut lands. Distance and damage grow with <paramref name="charge"/> (0–1).
+        /// </summary>
+        public static AttackDef RushCut(float charge)
+        {
+            var b = Balance.D.player;
+            charge = Mathf.Clamp01(charge);
+            float distance = RushDistance(charge);
+            float damage = Mathf.Lerp(b.heavyDamage, b.heavyDamageMax, charge);
+            const float launch = 0.06f;
+            // Longer dashes take a little longer but run faster: 3.5 m in 0.18 s, 8.5 m in 0.27 s.
+            float cut = launch + 0.12f + distance * 0.018f;
+            float duration = cut + 0.42f;
+            float slashScale = Mathf.Lerp(2.1f, 2.7f, charge);
+            return new AttackDef
+            {
+                name = "Royal Rush Cut", duration = duration, cancelAt = cut + 0.24f, dodgeCancelAt = cut + 0.08f,
+                cost = 0f, heavy = true, sfx = "ATK_Charge", lockFacing = true, pierce = true, oncePerTarget = true, charge = charge,
+                pose = new PoseTrack()
+                    .Key(0f, RushCrouch)
+                    .Key(launch, P(tilt: 46f, squash: 0.14f), Ease.Out)                  // springs out, stretched along the dash
+                    .Key(cut - 0.05f, P(tilt: 40f, spin: -50f, squash: 0.06f), Ease.Linear) // winds the body for the cut
+                    .Key(cut + 0.04f, P(tilt: 62f, spin: 40f, squash: -0.16f), Ease.Out)   // whips through the X
+                    .Key(cut + 0.16f, P(tilt: -8f, lift: 0.12f, squash: 0.06f), Ease.Out)  // rebound
+                    .Key(duration, P(), Ease.InOut),
+                hits = new[]
+                {
+                    // The lane: marks every piece the dash passes through.
+                    new HitWindow { start = launch, end = cut, shape = HitShape.Circle, range = b.heavyPathWidth, damage = damage, mark = true },
+                    // The X: everything marked plus everything in front is struck at once.
+                    new HitWindow
+                    {
+                        start = cut, end = cut + 0.06f, range = b.heavyRange, arc = b.heavyArc, frontOnly = true, damage = damage,
+                        hitStop = Mathf.Lerp(0.1f, 0.16f, charge), ownHitStop = true,
+                        shake = Mathf.Lerp(0.45f, 0.8f, charge), kick = Mathf.Lerp(0.6f, 1f, charge),
+                        impact = true, impactRadius = b.heavyRange * 0.8f, dust = true, launch = true,
+                        sparkRing = Mathf.RoundToInt(Mathf.Lerp(40f, 80f, charge)), sfx = "ATK_Stomp_Slam",
+                        slash = true, sweepFrom = -b.heavyArc * 0.5f, sweepTo = b.heavyArc * 0.5f,
+                    },
+                },
+                // Both diagonal slashes (the X) start just before the cut lands, as the old leaping cut's did.
+                cues = new[]
+                {
+                    new FxCue { time = cut - 0.06f, kind = SlashFxKind.SlashBVertical, scale = slashScale, height = 1.5f, roll = 225f, gold = true, lifeScale = 1.1f, sfx = "ATK_Whip_1" },
+                    new FxCue { time = cut - 0.06f, kind = SlashFxKind.SlashBVertical, scale = slashScale, height = 1.5f, roll = 135f, gold = true, lifeScale = 1.1f, sfx = "ATK_Whip_2" },
+                },
+                // Bursts out at full speed and brakes into the cut; it moves only while the lane marks (nothing is skipped).
+                moves = new[] { new MoveSeg(launch, cut, distance, Ease.Out) },
+            };
+        }
 
         /// <summary>Three refinements of the chosen high leap: the paired slash precedes the single landing hit.</summary>
         public static AttackDef HeavyCut(int variant)
@@ -722,7 +805,8 @@ namespace KingLastPiece
             },
             new BossCloseCounterMotion
             {
-                name = "Blink Thrust", koName = "순보 배후 찌르기", path = BossClosePath.Blink, moveEase = Ease.Out,
+                // The game's close counter: the blink thrust's strike and slash, delivered where the King stands.
+                name = "Blink Thrust", koName = "제자리 찌르기 일섬", path = BossClosePath.Stay, moveEase = Ease.Out,
                 moveEnd = 0.12f, strike = 0.36f, duration = 0.85f,
                 slash = SlashFxKind.SlashD, slashRoll = 0f, slashScale = 2.0f,
                 pose = new PoseTrack().Key(0f, P())

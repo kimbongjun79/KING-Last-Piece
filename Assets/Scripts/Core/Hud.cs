@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace KingLastPiece
@@ -8,24 +9,162 @@ namespace KingLastPiece
         GUIStyle big, mid, small, label, title, fieldStyle;
         string nickname;   // results screen: the name the run goes online under
         float hpTrail = 100f, bossTrail = 1f, rollAlpha = 1f;
+        // Vitals' lost part hangs a moment before it drains (souls-style): last value and hold time per bar.
+        float hpLast = -1f, hpHold, stTrail = -1f, stLast = -1f, stHold;
         float scale;
+        // Resources are loaded once; null skins retain the original drawn fallback.
+        GUIStyle skinTitlePanel, skinButtonIdle, skinButtonActive;
+        GUIStyle skinFramePanel, skinLeaderboardPanel;
+        bool skinLoaded;
+        static Texture2D leftFade;
+        // Title menu skins (horizontal bars: end caps keep their proportions, the middle stretches); null → drawn rectangles.
+        Texture2D texBtnIdle, texBtnSelected, texModeSwitch, texSeparator;
+        // Pixel widths of the end caps in those textures: button idle 20/20, selected 90 (brass block)/20, mode switch 75/75.
+        const float BtnCap = 20f, BtnSelectedCapL = 90f, ModeSwitchCap = 75f;
+        GUIStyle styleLogo, styleLogoSub, styleMenuBtn, styleMenuInfo, styleMenuHint, styleOptLabel, styleOptValue, styleOptBtn, styleOptHint;
+        GUIStyle styleMenuCoins, styleUpName, styleUpValue, styleUpCost, styleUpBtn, styleUpCoins, styleUpDetailName, styleUpDesc, styleUpCostBig, styleHeldHead;
+        static readonly string[] TitleLabelsNormal = { "게임 시작", "튜토리얼", "옵션", "종료" };
+        static readonly string[] TitleLabelsMusouOther = { "무쌍 시작", "옵션", "종료" };
+        static readonly string[] TitleLabelsMusou = { "무쌍 시작", "킹 강화", "옵션", "종료" };
+
+        void LoadSkin()
+        {
+            if (skinLoaded) return;
+            skinLoaded = true;
+            skinTitlePanel = SkinStyle("title_panel", 24);
+            skinButtonIdle = SkinStyle("button_idle", 18);
+            skinButtonActive = SkinStyle("button_active", 18);
+            skinFramePanel = SkinStyle("frame_panel", 24);
+            skinLeaderboardPanel = SkinStyle("leaderboard_panel", 20);
+            texBtnIdle = Resources.Load<Texture2D>("UiSkin/title_btn_idle");
+            texBtnSelected = Resources.Load<Texture2D>("UiSkin/title_btn_selected");
+            texModeSwitch = Resources.Load<Texture2D>("UiSkin/title_mode_switch");
+            texSeparator = Resources.Load<Texture2D>("UiSkin/title_separator");
+        }
+
+        static GUIStyle SkinStyle(string name, int corner)
+        {
+            var texture = Resources.Load<Texture2D>("UiSkin/" + name);
+            if (texture == null) return null;
+            var style = new GUIStyle(GUIStyle.none);
+            style.normal.background = texture;
+            int border = Mathf.Min(corner, Mathf.Min(texture.width, texture.height) / 3);
+            style.border = new RectOffset(border, border, border, border);
+            return style;
+        }
+
+        static void Skin(Rect r, GUIStyle style, Color fallback, float alpha = 1f)
+        {
+            if (style == null) { Fill(r, new Color(fallback.r, fallback.g, fallback.b, fallback.a * alpha)); return; }
+            if (Event.current.type != EventType.Repaint) return;
+            var old = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, alpha);
+            style.Draw(r, GUIContent.none, false, false, false, false);
+            GUI.color = old;
+        }
+
 
         static readonly Color Gold = new Color(0.95f, 0.78f, 0.35f);
         static readonly Color Blood = new Color(0.72f, 0.08f, 0.06f);
+
+        // ---------------------------------------------------------------- state other systems push into the HUD (무쌍)
+
+        /// <summary>광속의 왕관's 12-hit chain: the step (1–12, 0 idle), the chain's length, and when its finisher landed
+        /// (unscaled time) — drawn as pips under the combo counter. Set by the speed tree's keystone.</summary>
+        public static int ChainStep, ChainLength = 12;
+        public static float ChainFlashAt = -10f;
+        /// <summary>While true (오버드라이브), damage numbers are held back; they burst out together when it turns false.</summary>
+        public static bool HoldPopups;
+        /// <summary>치명 폭주: the screen edges glow red-gold at this strength (0–1). Set every frame by the crit tree.</summary>
+        public static float EdgeGlow;
+        /// <summary>The crit chance the stats tab shows (with the crit tree's standing bonuses); null: the stat itself.</summary>
+        public static System.Func<PlayerController, float> CritChanceDisplay;
+        /// <summary>An effect draws its own slowed-time look (더 킹덤): no blue slow-motion tint or letterbox meanwhile.</summary>
+        public static bool SuppressSlowMoTint;
+
+        /// <summary>A stamped label over a world point (multi-hit "×12", pierce "×7"…) that pops in, floats up and fades.</summary>
+        struct CountLabel
+        {
+            public Vector3 position;
+            public string text;
+            public Color color;
+            public float size, time;
+        }
+
+        static readonly List<CountLabel> countLabels = new List<CountLabel>();
+        const float CountLife = 1f;
+
+        /// <summary>
+        /// Shows <paramref name="text"/> stamped over <paramref name="worldPos"/> for about a second (item effects: the
+        /// pieces one swing hit, the pieces a rush pierced…). <paramref name="size"/> scales it (1 = 40 px at 1080p).
+        /// </summary>
+        public static void ShowCount(Vector3 worldPos, string text, Color color, float size = 1f)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (countLabels.Count >= 16) countLabels.RemoveAt(0);
+            countLabels.Add(new CountLabel { position = worldPos, text = text, color = color, size = size, time = Time.unscaledTime });
+        }
+
+        void Awake()
+        {
+            // A new scene: nothing left over from the last run's effects.
+            ChainStep = 0;
+            ChainFlashAt = -10f;
+            HoldPopups = false;
+            EdgeGlow = 0f;
+            SuppressSlowMoTint = false;
+            countLabels.Clear();
+        }
+
+        // Combo counter, E skill, damage-per-second and speed-tier state (updated in Update, drawn in OnGUI).
+        int shownCombo, shatterValue;
+        float comboPunchAt = -10f, comboTierAt = -10f, shatterAt = -10f;
+        bool eWasReady = true;
+        float eReadyAt = -10f;
+        float speedFxAlpha;
+        bool holdingPopups;
+        float holdSince;
+        readonly Queue<(float time, float dealt)> dealtSamples = new Queue<(float, float)>();
+        float rollingDamage, lastDealt;
 
         void Update()
         {
             var g = GameManager.Instance;
             if (g == null || g.Player == null) return;
             float dt = Time.unscaledDeltaTime;
+            UpdateMusouHud(g);
+            UpdateKingUpgradesInput(g);
             float hp = g.Player.Health;
-            hpTrail = hp > hpTrail ? hp : Mathf.MoveTowards(hpTrail, hp, 40f * dt);
+            hpHold = hp < hpLast ? 0.55f : Mathf.Max(0f, hpHold - dt);
+            hpLast = hp;
+            hpTrail = hp > hpTrail ? hp : hpHold > 0f ? hpTrail : Mathf.MoveTowards(hpTrail, hp, g.Player.MaxHealth * 0.7f * dt);
+            float st = g.Player.Stamina;
+            if (stTrail < 0f) stTrail = st;
+            stHold = st < stLast - 0.01f ? 0.35f : Mathf.Max(0f, stHold - dt);
+            stLast = st;
+            stTrail = st > stTrail ? st : stHold > 0f ? stTrail : Mathf.MoveTowards(stTrail, st, g.Player.MaxStamina * 0.9f * dt);
 
-            if (g.Paused && GameInput.MenuStep != 0) pauseTab = (pauseTab + GameInput.MenuStep + PauseTabs.Length) % PauseTabs.Length;
+            // ←/→ switch the pause tabs — except on the options tab once a row is focused (↑/↓ from the tab bar), where they adjust it.
+            bool optionsKeys = pauseTab == OptionsTab && optFocus >= 0;
+            if (g.Paused && GameInput.MenuStep != 0 && !optionsKeys) pauseTab = (pauseTab + GameInput.MenuStep + PauseTabs.Length) % PauseTabs.Length;
+            UpdateOptionsInput(g);
 
             var boss = g.Boss;
             float bf = boss != null ? boss.Health / boss.MaxHealth : 0f;
             bossTrail = bf > bossTrail ? bf : Mathf.MoveTowards(bossTrail, bf, 0.25f * dt);
+
+            // Each piece's health trail: held a moment after a hit, then slides down to the health.
+            trailGone.Clear();
+            foreach (var kv in enemyTrail) if (kv.Key == null || kv.Key.IsDead) trailGone.Add(kv.Key);
+            foreach (var e in trailGone) enemyTrail.Remove(e);
+            foreach (var e in g.Enemies)
+            {
+                if (e == null || e.IsDead || e.IsBoss) continue;
+                float f = e.Health / e.MaxHealth;
+                if (!enemyTrail.TryGetValue(e, out float t) || f > t) t = f;
+                else if (Time.time - e.LastHitTime > TrailHold) t = Mathf.MoveTowards(t, f, 0.6f * dt);
+                enemyTrail[e] = t;
+            }
         }
 
         void EnsureStyles()
@@ -57,6 +196,7 @@ namespace KingLastPiece
             var g = GameManager.Instance;
             if (g == null || g.Player == null) return;
             EnsureStyles();
+            LoadSkin();
 
             switch (g.State)
             {
@@ -67,12 +207,16 @@ namespace KingLastPiece
                     DrawResults(g);
                     return;
                 case GameManager.GameState.Victory:
+                case GameManager.GameState.RecordEntry:
                     DrawVictory(g);
                     return;
             }
 
             DrawLowHealthVignette(g.Player);
+            bool musou = g.IsEndless && g.Director != null;
+            if (musou) DrawScreenEdges(g);
             DrawPlayerBars(g.Player);
+            if (musou) DrawEffectGauges(g.Player);
             DrawRollCharges(g);
             DrawEnemyBars(g);
             DrawBossBar(g);
@@ -80,9 +224,15 @@ namespace KingLastPiece
             DrawJustDodge(g);
             if (!g.Paused) DrawBanner(g);   // the pause tabs would show it through their panels
             DrawPopups(g);
+            DrawCountLabels(g);
+            if (musou)
+            {
+                DrawCombo(g);
+                DrawESkill(g.Player);
+            }
             if (g.UsesRounds) DrawRound(g);
             // (no controls line on the play screen: the pause menu has the controls)
-            if (g.CurrentMode == GameManager.Mode.Practice) DrawPracticePanel();
+            if (g.CurrentMode == GameManager.Mode.Practice && !g.IsTutorial) DrawPracticePanel();
 
             if (g.State == GameManager.GameState.Dead) DrawDeath(g);
             if (g.State == GameManager.GameState.Upgrade) DrawUpgrades(g);
@@ -91,39 +241,42 @@ namespace KingLastPiece
 
         // ---------------------------------------------------------------- pieces
 
+        /// <summary>
+        /// The King's vitals, after the souls games (Elden Ring, Lies of P): long thin bars straight on the screen, no
+        /// backing plate — a soft shadow and a hairline warm-metal rim, the lost part hangs as a pale trail before it
+        /// drains, health beats when critical, and the flasks are one icon with their count. The bars' length follows
+        /// their maximum, so upgrades visibly lengthen them.
+        /// </summary>
         void DrawPlayerBars(PlayerController p)
         {
-            float u = scale * 1.25f;  // a touch larger than the base HUD scale so it reads mid-fight
-            float x = 32 * scale, y = 28 * scale;
-            float panelW = 500 * u, panelH = 118 * u;
-
-            // Backing plate with a gold hairline, and a chess-tile emblem with the King's crown.
-            Fill(new Rect(x - 12 * scale, y - 12 * scale, panelW, panelH), new Color(0f, 0f, 0f, 0.45f));
-            Fill(new Rect(x - 12 * scale, y - 12 * scale, panelW, 2 * scale), new Color(Gold.r, Gold.g, Gold.b, 0.6f));
-            float em = 66 * u;
-            DrawEmblem(new Rect(x, y, em, em));
-
-            float bx = x + em + 14 * u;
-
-            // Health.
-            float w = 380 * u, h = 20 * u;
-            Gauge(new Rect(bx, y + 2 * u, w, h), p.Health / p.MaxHealth, hpTrail / p.MaxHealth,
-                new Color(0.62f, 0.07f, 0.06f), new Color(0.95f, 0.3f, 0.22f));
+            float x = 44 * scale, y = 40 * scale;
+            float hpH = 14 * scale, stH = 8 * scale, gap = 7 * scale;
+            float hpW = Mathf.Clamp(p.MaxHealth * 4.2f, 300f, 640f) * scale;
+            float hpFrac = p.Health / p.MaxHealth;
+            float beat = hpFrac < 0.3f && !p.IsDead ? 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 6f) : 0f;
+            VitalBar(new Rect(x, y, hpW, hpH), hpFrac, hpTrail / p.MaxHealth,
+                Color.Lerp(new Color(0.62f, 0.07f, 0.07f), new Color(0.88f, 0.17f, 0.12f), beat));
+            float below = y + hpH;
             // (the bars speak for themselves: no numbers on the play screen)
 
-            // Stamina (pulses amber when nearly empty).
-            float sy = y + h + 10 * u, sw = 320 * u, sh = 13 * u;
-            float st = p.Stamina / p.MaxStamina;
-            bool low = st < 0.25f;
-            float pulse = low ? 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 10f) : 0f;
-            Color stMain = Color.Lerp(new Color(0.2f, 0.55f, 0.28f), new Color(0.85f, 0.55f, 0.15f), pulse);
-            Color stHi = Color.Lerp(new Color(0.45f, 0.9f, 0.5f), new Color(1f, 0.8f, 0.35f), pulse);
-            Gauge(new Rect(bx, sy, sw, sh), st, st, stMain, stHi);
+            // Stamina (pulses amber when nearly empty) — not in the 무쌍 mode, which has none.
+            if (p.UsesStamina)
+            {
+                float stW = Mathf.Clamp(p.MaxStamina * 2.6f, 220f, 480f) * scale;
+                float st = p.Stamina / p.MaxStamina;
+                float pulse = st < 0.25f ? 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 10f) : 0f;
+                VitalBar(new Rect(x, below + gap, stW, stH), st, Mathf.Max(stTrail, 0f) / p.MaxStamina,
+                    Color.Lerp(new Color(0.27f, 0.56f, 0.30f), new Color(0.88f, 0.58f, 0.18f), pulse));
+                below += gap + stH;
+            }
 
-            // Royal Flasks: little gold vials.
-            float fy = sy + sh + 8 * u;
-            for (int i = 0; i < p.MaxFlasks; i++)
-                DrawVial(new Rect(bx + i * 28 * u, fy, 19 * u, 30 * u), i < p.Flasks);
+            // Royal Flasks: one flask and how many are left (the 무쌍 mode has none).
+            if (!p.UsesFlasks) return;
+            var flask = new Rect(x, below + 14 * scale, 22 * scale, 30 * scale);
+            DrawVial(flask, p.Flasks > 0);
+            label.fontSize = Px(22f * scale);
+            Text(new Rect(flask.xMax + 10 * scale, flask.y, 60 * scale, flask.height), p.Flasks.ToString(), label,
+                p.Flasks > 0 ? new Color(0.96f, 0.92f, 0.82f) : new Color(0.55f, 0.53f, 0.5f));
         }
 
         /// <summary>
@@ -157,61 +310,23 @@ namespace KingLastPiece
 
         // ---------------------------------------------------------------- styled primitives
 
-        /// <summary>Framed gauge: gold rim, dark well, damage trail, two-tone fill with a highlight, 10% notches.</summary>
-        void Gauge(Rect r, float frac, float trail, Color main, Color highlight)
+        /// <summary>A souls-style vital: soft shadow, hairline rim, dark well, pale trail of what was just lost, flat fill
+        /// with a faint top sheen and a darker base.</summary>
+        void VitalBar(Rect r, float frac, float trail, Color fill)
         {
             frac = Mathf.Clamp01(frac);
             trail = Mathf.Clamp01(Mathf.Max(trail, frac));
-            float b = Mathf.Max(1f, 1.5f * scale);
-            Fill(new Rect(r.x - b - 1, r.y - b - 1, r.width + 2 * b + 2, r.height + 2 * b + 2), new Color(0f, 0f, 0f, 0.8f));
-            Fill(new Rect(r.x - b, r.y - b, r.width + 2 * b, r.height + 2 * b), new Color(Gold.r * 0.8f, Gold.g * 0.8f, Gold.b * 0.8f, 0.9f));
-            Fill(r, new Color(0.05f, 0.03f, 0.03f, 0.95f));
-            if (trail > frac) Fill(new Rect(r.x + r.width * frac, r.y, r.width * (trail - frac), r.height), new Color(0.95f, 0.75f, 0.35f, 0.9f));
+            float px = Mathf.Max(1f, scale);
+            Fill(new Rect(r.x - 3 * px, r.y - 3 * px, r.width + 6 * px, r.height + 6 * px), new Color(0f, 0f, 0f, 0.35f));
+            Fill(new Rect(r.x - px, r.y - px, r.width + 2 * px, r.height + 2 * px), new Color(0.64f, 0.58f, 0.47f, 0.6f));
+            Fill(r, new Color(0.035f, 0.03f, 0.03f, 0.9f));
+            if (trail > frac) Fill(new Rect(r.x + r.width * frac, r.y, r.width * (trail - frac), r.height), new Color(0.93f, 0.82f, 0.58f, 0.85f));
+            if (frac <= 0f) return;
             var f = new Rect(r.x, r.y, r.width * frac, r.height);
-            Fill(f, main);
-            Fill(new Rect(f.x, f.y, f.width, f.height * 0.42f), new Color(highlight.r, highlight.g, highlight.b, 0.55f));
-            Fill(new Rect(f.x, f.y + f.height * 0.82f, f.width, f.height * 0.18f), new Color(0f, 0f, 0f, 0.25f));
-            if (frac > 0.01f) Fill(new Rect(f.xMax - 2 * scale, f.y, 2 * scale, f.height), new Color(1f, 1f, 1f, 0.5f));
-            for (int i = 1; i < 10; i++)
-                Fill(new Rect(r.x + r.width * i / 10f, r.y, Mathf.Max(1f, scale), r.height), new Color(0f, 0f, 0f, 0.28f));
-        }
-
-        /// <summary>
-        /// Title mode card: a soft gold glow behind the chosen one, a dark panel shading down to black (warmed with gold
-        /// from below when chosen), a gold hairline with a fainter inner line, gold corner brackets and a diamond on each
-        /// side of the frame.
-        /// </summary>
-        void ModeCard(Rect b, bool on, float blink, float fade)
-        {
-            float s = scale, th = Mathf.Max(1f, s);
-            Color GoldA(float a) => new Color(Gold.r, Gold.g, Gold.b, a * fade);
-            if (on)
-            {
-                var prev = GUI.color;
-                GUI.color = GoldA(0.22f + 0.1f * blink);
-                GUI.DrawTexture(new Rect(b.x - 60 * s, b.y - 46 * s, b.width + 120 * s, b.height + 92 * s), Glow, ScaleMode.StretchToFill, true);
-                GUI.color = prev;
-            }
-            Fill(b, new Color(0.035f, 0.03f, 0.028f, (on ? 0.92f : 0.78f) * fade));
-            var p = GUI.color;
-            GUI.color = on ? GoldA(0.16f) : new Color(1f, 1f, 1f, 0.035f * fade);
-            GUI.DrawTexture(b, ShadeUp, ScaleMode.StretchToFill, true);
-            GUI.color = p;
-
-            Frame(b, th, GoldA(on ? 0.75f + 0.25f * blink : 0.32f));
-            var inner = new Rect(b.x + 5 * s, b.y + 5 * s, b.width - 10 * s, b.height - 10 * s);
-            Frame(inner, th, GoldA(on ? 0.3f : 0.1f));
-
-            // Corner brackets, just outside the frame.
-            float len = 18 * s, w = 2.5f * s, o = 3 * s;
-            var c = GoldA(on ? 1f : 0.5f);
-            var k = new Rect(b.x - o, b.y - o, b.width + 2 * o, b.height + 2 * o);
-            Fill(new Rect(k.xMin, k.yMin, len, w), c);       Fill(new Rect(k.xMin, k.yMin, w, len), c);
-            Fill(new Rect(k.xMax - len, k.yMin, len, w), c); Fill(new Rect(k.xMax - w, k.yMin, w, len), c);
-            Fill(new Rect(k.xMin, k.yMax - w, len, w), c);   Fill(new Rect(k.xMin, k.yMax - len, w, len), c);
-            Fill(new Rect(k.xMax - len, k.yMax - w, len, w), c); Fill(new Rect(k.xMax - w, k.yMax - len, w, len), c);
-            Diamond(new Vector2(b.xMin, b.center.y), (on ? 5f : 3.5f) * s, c);
-            Diamond(new Vector2(b.xMax, b.center.y), (on ? 5f : 3.5f) * s, c);
+            Fill(f, fill);
+            float sheen = Mathf.Max(px, r.height * 0.3f), base_ = Mathf.Max(px, r.height * 0.25f);
+            Fill(new Rect(f.x, f.y, f.width, sheen), new Color(1f, 1f, 1f, 0.13f));
+            Fill(new Rect(f.x, f.yMax - base_, f.width, base_), new Color(0f, 0f, 0f, 0.22f));
         }
 
         static void Frame(Rect r, float t, Color c)
@@ -220,46 +335,6 @@ namespace KingLastPiece
             Fill(new Rect(r.x, r.yMax - t, r.width, t), c);
             Fill(new Rect(r.x, r.y + t, t, r.height - 2 * t), c);
             Fill(new Rect(r.xMax - t, r.y + t, t, r.height - 2 * t), c);
-        }
-
-        static Texture2D glow, shadeUp;
-
-        /// <summary>Soft radial glow: opaque in the middle, clear at the edges.</summary>
-        static Texture2D Glow
-        {
-            get
-            {
-                if (glow != null) return glow;
-                const int N = 64;
-                glow = new Texture2D(N, N, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "Glow" };
-                var px = new Color32[N * N];
-                for (int y = 0; y < N; y++)
-                for (int x = 0; x < N; x++)
-                {
-                    float dx = (x + 0.5f) / N * 2f - 1f, dy = (y + 0.5f) / N * 2f - 1f;
-                    float a = 1f - Mathf.SmoothStep(0f, 1f, Mathf.Sqrt(dx * dx + dy * dy));
-                    px[y * N + x] = new Color32(255, 255, 255, (byte)(a * a * 255f));
-                }
-                glow.SetPixels32(px);
-                glow.Apply();
-                return glow;
-            }
-        }
-
-        /// <summary>Vertical ramp: opaque at the bottom, clear at the top.</summary>
-        static Texture2D ShadeUp
-        {
-            get
-            {
-                if (shadeUp != null) return shadeUp;
-                const int N = 64;
-                shadeUp = new Texture2D(1, N, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "ShadeUp" };
-                var px = new Color32[N];
-                for (int y = 0; y < N; y++) px[y] = new Color32(255, 255, 255, (byte)(Mathf.Pow(1f - (y + 0.5f) / N, 1.6f) * 255f));
-                shadeUp.SetPixels32(px);
-                shadeUp.Apply();
-                return shadeUp;
-            }
         }
 
         static void Diamond(Vector2 center, float half, Color c)
@@ -271,46 +346,15 @@ namespace KingLastPiece
             GUI.matrix = m;
         }
 
-        /// <summary>King emblem on a plain dark plate with a gold frame.</summary>
-        // Generated icons (Resources/UiIcons): the King on the emblem, the flasks under the bars. Without them the HUD
-        // draws its own crown and vials.
-        static Texture2D kingIcon, flaskIcon;
+        // Generated icon (Resources/UiIcons): the flask under the bars. Without it the HUD draws its own vial.
+        static Texture2D flaskIcon;
         static bool iconsLoaded;
 
         static void LoadIcons()
         {
             if (iconsLoaded) return;
             iconsLoaded = true;
-            kingIcon = Resources.Load<Texture2D>("UiIcons/king");
             flaskIcon = Resources.Load<Texture2D>("UiIcons/flask");
-        }
-
-        void DrawEmblem(Rect r)
-        {
-            LoadIcons();
-            Fill(new Rect(r.x - 3 * scale, r.y - 3 * scale, r.width + 6 * scale, r.height + 6 * scale), Gold);
-            if (kingIcon != null)
-            {
-                // The King's picture on a dark plate.
-                Fill(r, new Color(0.05f, 0.045f, 0.05f));
-                GUI.DrawTexture(r, kingIcon, ScaleMode.ScaleToFit);
-                return;
-            }
-            Fill(r, new Color(0.05f, 0.045f, 0.05f));
-            // Crown: band + three points + jewel.
-            float cw = r.width * 0.62f, cx = r.center.x - cw / 2f, cy = r.center.y + r.height * 0.06f;
-            var crown = new Color(1f, 0.82f, 0.35f);
-            var shadow = new Color(0f, 0f, 0f, 0.6f);
-            Fill(new Rect(cx + 2 * scale, cy + 2 * scale, cw, r.height * 0.16f), shadow);
-            Fill(new Rect(cx, cy, cw, r.height * 0.16f), crown);
-            float pw = cw * 0.2f, ph = r.height * 0.22f;
-            for (int i = 0; i < 3; i++)
-            {
-                float px = cx + i * (cw - pw) / 2f;
-                Fill(new Rect(px, cy - ph, pw, ph), crown);
-            }
-            Diamond(new Vector2(r.center.x, cy - ph - 3 * scale), 3.5f * scale, crown);
-            Diamond(new Vector2(r.center.x, cy + r.height * 0.08f), 3f * scale, new Color(0.75f, 0.1f, 0.1f));
         }
 
         void DrawVial(Rect r, bool full)
@@ -348,6 +392,195 @@ namespace KingLastPiece
             Text(r, text, st, new Color(0.95f, 0.92f, 0.85f, 0.95f));
         }
 
+        // ---------------------------------------------------------------- enemy and boss bars
+        // Flat and plain so the state changes read at a glance: a crimson health bar on a dark backing (a hit flashes the
+        // lost part white before it slides away), and a thin gold posture line above it, with no backing of its own, that
+        // fills out from the middle as the posture is worn down (blinking when nearly full). Full means exposed: the posture line turns solid white and the open mark appears (white corner brackets
+        // with hairline cracks, and a cracked white diamond over them, popping in when the posture is spent). Broken: the
+        // posture line flashes, shatters into falling pieces and is gone for as long as the piece stays stunned. The boss
+        // has a crowned name plate.
+
+        static readonly Color BarBack = new Color(0f, 0f, 0f, 0.6f);
+        static readonly Color HealthFill = new Color(0.78f, 0.1f, 0.08f);
+        static readonly Color HealthShine = new Color(1f, 0.55f, 0.5f, 0.3f);
+        static readonly Color HealthTrail = new Color(1f, 0.86f, 0.7f, 0.55f);
+        static readonly Color PostureFill = new Color(0.95f, 0.78f, 0.35f);
+        static readonly Color OpenDark = new Color(0.06f, 0.06f, 0.08f, 0.9f);
+        const float ShatterLife = 1.1f, OpenPop = 0.3f, TrailHold = 0.3f, HitFlash = 0.15f;
+        readonly Dictionary<EnemyBase, float> enemyTrail = new Dictionary<EnemyBase, float>();
+        readonly List<EnemyBase> trailGone = new List<EnemyBase>();
+
+        /// <param name="flash">1 right after a hit, fading to 0: the lost part shows white.</param>
+        void DrawHealthBar(Rect r, float frac, float trail, float flash)
+        {
+            frac = Mathf.Clamp01(frac);
+            trail = Mathf.Clamp01(Mathf.Max(trail, frac));
+            float b = Mathf.Max(1f, scale);
+            Fill(new Rect(r.x - b, r.y - b, r.width + 2f * b, r.height + 2f * b), BarBack);
+            if (trail > frac + 0.002f)
+                Fill(new Rect(r.x + r.width * frac, r.y, r.width * (trail - frac), r.height), Color.Lerp(HealthTrail, Color.white, flash));
+            if (frac <= 0.002f) return;
+            Fill(new Rect(r.x, r.y, r.width * frac, r.height), HealthFill);
+            Fill(new Rect(r.x, r.y, r.width * frac, Mathf.Max(1f, r.height * 0.3f)), HealthShine);
+        }
+
+        static float FlashSince(float hitTime) => Mathf.Clamp01(1f - (Time.time - hitTime) / HitFlash);
+
+        /// <summary>The posture line (see the section note). Draws nothing once broken, apart from the shatter.</summary>
+        void DrawPostureBar(Rect r, EnemyBase e)
+        {
+            float now = Time.unscaledTime;
+            bool exposed = e.IsExposed, broken = e.IsStunned && !exposed;
+            float age = now - e.PostureBrokeAt;
+            if (age >= 0f && age < ShatterLife) Shatter(r, age);
+            if (broken) return;
+            if (exposed)
+            {
+                Fill(r, new Color(1f, 1f, 1f, 0.8f + 0.2f * Mathf.Sin(now * 12f)));
+                return;
+            }
+            // Posture damage taken: grows out from the middle; full means exposed.
+            float f = 1f - e.PostureRemaining;
+            if (f <= 0.002f) return;
+            float a = f >= 0.75f ? 0.55f + 0.45f * Mathf.Sin(now * 14f) : 1f;
+            Fill(new Rect(r.x + r.width * (0.5f - f / 2f), r.y, r.width * f, r.height), new Color(PostureFill.r, PostureFill.g, PostureFill.b, a));
+        }
+
+        /// <summary>A hairline from <paramref name="a"/> to <paramref name="b"/>.</summary>
+        static void Line(Vector2 a, Vector2 b, float t, Color c)
+        {
+            Vector2 d = b - a;
+            float len = d.magnitude;
+            if (len < 0.5f) return;
+            var m = GUI.matrix;
+            GUIUtility.RotateAroundPivot(Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg, a);
+            Fill(new Rect(a.x, a.y - t / 2f, len, t), c);
+            GUI.matrix = m;
+        }
+
+        /// <summary>
+        /// The exposed mark around <paramref name="block"/> (the health and posture bars): white corner brackets, each with a
+        /// short crack running off its corner, and a cracked diamond above, all pulsing; for <see cref="OpenPop"/> s after the
+        /// posture is spent they snap in from larger with an expanding diamond ring.
+        /// </summary>
+        void DrawOpenMark(Rect block, float size, float exposedAt)
+        {
+            float now = Time.unscaledTime, age = now - exposedAt;
+            float pop = age >= 0f && age < OpenPop ? 1f - age / OpenPop : 0f;
+            float pulse = 0.5f + 0.5f * Mathf.Sin(now * 10f);
+            float pad = (4f + 2f * pulse + 14f * pop * pop) * scale;
+            var frame = new Rect(block.x - pad, block.y - pad, block.width + 2f * pad, block.height + 2f * pad);
+            var white = new Color(1f, 1f, 1f, 0.7f + 0.3f * pulse);
+            float th = Mathf.Max(1.5f, 2f * scale), hair = Mathf.Max(1f, 1.2f * scale);
+            Brackets(frame, Mathf.Min(frame.height, size * 1.6f), th, white);
+            // A hairline crack off each corner: out diagonally, then a short kink.
+            float k = size * 0.9f;
+            CornerCrack(new Vector2(frame.x, frame.y), new Vector2(-1f, -1f), k, hair, white);
+            CornerCrack(new Vector2(frame.xMax, frame.y), new Vector2(1f, -1f), k, hair, white);
+            CornerCrack(new Vector2(frame.x, frame.yMax), new Vector2(-1f, 1f), k, hair, white);
+            CornerCrack(new Vector2(frame.xMax, frame.yMax), new Vector2(1f, 1f), k, hair, white);
+
+            var c = new Vector2(block.center.x, frame.y - size * 1.5f);
+            float s = size * (1f + 0.2f * pulse + 1.2f * pop * pop);
+            if (pop > 0f) DiamondRing(c, size * (1.5f + 4f * (1f - pop)), th, new Color(1f, 1f, 1f, pop));
+            Diamond(c, s + 2f * scale, OpenDark);
+            Diamond(c, s, Color.white);
+            Diamond(c, s * 0.55f, OpenDark);
+            Diamond(c, s * 0.3f, Color.white);
+            // A crack across the diamond, top-left to bottom-right, with a branch.
+            float crack = Mathf.Max(1f, 1.4f * scale);
+            Vector2 p0 = c + new Vector2(-0.45f, -0.55f) * s, p1 = c + new Vector2(-0.05f, -0.1f) * s,
+                    p2 = c + new Vector2(-0.2f, 0.2f) * s, p3 = c + new Vector2(0.5f, 0.5f) * s, p4 = c + new Vector2(0.35f, -0.25f) * s;
+            Line(p0, p1, crack, OpenDark);
+            Line(p1, p2, crack, OpenDark);
+            Line(p2, p3, crack, OpenDark);
+            Line(p1, p4, crack, OpenDark);
+        }
+
+        static void CornerCrack(Vector2 corner, Vector2 dir, float len, float t, Color c)
+        {
+            Vector2 mid = corner + new Vector2(dir.x * 0.55f, dir.y * 0.4f) * len;
+            Vector2 end = mid + new Vector2(dir.x * 0.2f, dir.y * 0.55f) * len;
+            Line(corner, mid, t, c);
+            Line(mid, end, t, c);
+        }
+
+        static void Brackets(Rect r, float len, float t, Color c)
+        {
+            Fill(new Rect(r.x, r.y, len, t), c); Fill(new Rect(r.x, r.y, t, len), c);
+            Fill(new Rect(r.xMax - len, r.y, len, t), c); Fill(new Rect(r.xMax - t, r.y, t, len), c);
+            Fill(new Rect(r.x, r.yMax - t, len, t), c); Fill(new Rect(r.x, r.yMax - len, t, len), c);
+            Fill(new Rect(r.xMax - len, r.yMax - t, len, t), c); Fill(new Rect(r.xMax - t, r.yMax - len, t, len), c);
+        }
+
+        /// <summary>A hollow diamond: four rotated strips.</summary>
+        static void DiamondRing(Vector2 center, float half, float t, Color c)
+        {
+            var m = GUI.matrix;
+            GUIUtility.RotateAroundPivot(45f, center);
+            float side = half * 1.414f;
+            Frame(new Rect(center.x - side / 2f, center.y - side / 2f, side, side), t, c);
+            GUI.matrix = m;
+        }
+
+        /// <summary>
+        /// The posture line breaking <paramref name="age"/> seconds ago: a white flash, then the line splits into pieces that
+        /// burst outward from the middle, spin and fall away.
+        /// </summary>
+        void Shatter(Rect bar, float age)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            float b = 3f * scale;
+            if (age < 0.15f) Fill(new Rect(bar.x - b, bar.y - b, bar.width + 2f * b, bar.height + 2f * b), new Color(1f, 1f, 1f, 0.9f * (1f - age / 0.15f)));
+            const int N = 10;
+            float fade = 1f - Mathf.Clamp01((age - ShatterLife * 0.55f) / (ShatterLife * 0.45f));
+            float gravity = bar.height * 90f + 600f * scale;
+            float segW = bar.width / N, h = Mathf.Max(bar.height, 3f * scale);
+            var m = GUI.matrix;
+            for (int i = 0; i < N; i++)
+            {
+                float u = (i + 0.5f) / N - 0.5f;   // -0.5 … 0.5 from the middle
+                float h1 = Hash(i, 1), h2 = Hash(i, 2), h3 = Hash(i, 3);
+                var v = new Vector2(u * bar.width * (1.2f + 1.2f * h1), -(bar.height * 6f + 160f * scale) * (0.6f + 0.8f * h2));
+                var c = new Vector2(bar.x + segW * (i + 0.5f) + v.x * age, bar.center.y + v.y * age + 0.5f * gravity * age * age);
+                GUIUtility.RotateAroundPivot((h3 - 0.5f) * 1100f * age, c);
+                Fill(new Rect(c.x - segW * 0.45f, c.y - h * 0.5f, segW * 0.9f, h), new Color(1f, 1f, 1f, fade));
+                GUI.matrix = m;
+            }
+        }
+
+        static float Hash(int i, int salt)
+        {
+            float x = Mathf.Sin(i * 12.9898f + salt * 78.233f) * 43758.547f;
+            return x - Mathf.Floor(x);
+        }
+
+        // The crown glyph of the boss name plate, from the system's symbol font (Windows: Segoe UI Symbol); left out without it.
+        static Font chessFont;
+        static bool chessFontLoaded;
+        GUIStyle chessStyle;
+
+        static Font ChessFont
+        {
+            get
+            {
+                if (chessFontLoaded) return chessFont;
+                chessFontLoaded = true;
+                chessFont = Font.CreateDynamicFontFromOSFont(new[] { "Segoe UI Symbol", "Arial Unicode MS", "DejaVu Sans", "Noto Sans Symbols2" }, 64);
+                return chessFont;
+            }
+        }
+
+        /// <summary>A chess glyph filling <paramref name="r"/> (with the HUD's drop shadow).</summary>
+        void ChessIcon(Rect r, string glyph, Color c)
+        {
+            var font = ChessFont;
+            if (font == null || !font.HasCharacter(glyph[0])) return;
+            chessStyle ??= new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, font = font, padding = new RectOffset(), clipping = TextClipping.Overflow };
+            chessStyle.fontSize = Mathf.Max(8, Mathf.RoundToInt(r.height * 0.95f));
+            Text(r, glyph, chessStyle, c);
+        }
+
         void DrawEnemyBars(GameManager g)
         {
             var cam = g.Rig.Cam;
@@ -355,13 +588,18 @@ namespace KingLastPiece
             {
                 if (e == null || e.IsDead || e.IsBoss) continue;
                 bool recent = Time.time - e.LastHitTime < 4f;
-                if (!recent && g.Player.LockTarget != e) continue;
+                bool open = e.ShowsPosture && e.IsExposed;   // an exposed piece always shows its mark
+                if (!recent && !open && g.Player.LockTarget != e) continue;
                 Vector3 sp = cam.WorldToScreenPoint(e.transform.position + Vector3.up * 2.3f);
                 if (sp.z < 0f) continue;
-                float w = 90 * scale, h = 7 * scale;
-                var r = new Rect(sp.x - w / 2, Screen.height - sp.y, w, h);
-                Fill(new Rect(r.x - 1, r.y - 1, r.width + 2, r.height + 2), new Color(0, 0, 0, 0.8f));
-                Fill(new Rect(r.x, r.y, w * (e.Health / e.MaxHealth), h), Blood);
+                float w = 110 * scale, ph = 4 * scale, hh = 8 * scale, gap = 3 * scale;
+                float x = sp.x - w / 2, hy = Screen.height - sp.y, py = hy - ph - gap;
+                float frac = e.Health / e.MaxHealth;
+                float trail = enemyTrail.TryGetValue(e, out float t) ? t : frac;
+                DrawHealthBar(new Rect(x, hy, w, hh), frac, trail, FlashSince(e.LastHitTime));
+                if (!e.ShowsPosture) continue;
+                DrawPostureBar(new Rect(x, py, w, ph), e);
+                if (open) DrawOpenMark(new Rect(x, py, w, hy + hh - py), 7 * scale, e.ExposedAt);
             }
         }
 
@@ -369,15 +607,27 @@ namespace KingLastPiece
         {
             var boss = g.Boss;
             if (boss == null) return;
-            float w = 900 * scale, h = 16 * scale;
-            float x = (Screen.width - w) / 2f, y = Screen.height - 110 * scale;
+            float w = 900 * scale, hh = 18 * scale, ph = 7 * scale, gap = 5 * scale;
+            float x = (Screen.width - w) / 2f, hy = Screen.height - 100 * scale, py = hy - ph - gap;
+            bool shows = boss.ShowsPosture;
+
+            // Name plate: a crown glyph, the name, and a gold rule under them ending in a small diamond.
             var name = new GUIStyle(label) { fontSize = Mathf.RoundToInt(22 * scale) };
-            Text(new Rect(x, y - 36 * scale, w, 32 * scale), boss.DisplayName.ToUpperInvariant(), name, Gold);
-            Gauge(new Rect(x, y, w, h), boss.Health / boss.MaxHealth, bossTrail,
-                new Color(0.5f, 0.06f, 0.1f), new Color(0.9f, 0.25f, 0.35f));
-            // Ornamental diamonds capping both ends.
-            Diamond(new Vector2(x - 12 * scale, y + h / 2f), 8 * scale, Gold);
-            Diamond(new Vector2(x + w + 12 * scale, y + h / 2f), 8 * scale, Gold);
+            string title = boss.DisplayName.ToUpperInvariant();
+            float ny = (shows ? py : hy) - 40 * scale, icon = 26 * scale;
+            ChessIcon(new Rect(x, ny, icon, 32 * scale), "\u265B", Gold);
+            float tx = x + icon + 6 * scale, tw = name.CalcSize(new GUIContent(title)).x;
+            Text(new Rect(tx, ny, w, 32 * scale), title, name, Gold);
+            float rule = ny + 32 * scale, ruleEnd = tx + tw + 24 * scale;
+            Fill(new Rect(x, rule, ruleEnd - x, Mathf.Max(1f, 1.5f * scale)), new Color(Gold.r, Gold.g, Gold.b, 0.8f));
+            Diamond(new Vector2(ruleEnd, rule + 0.75f * scale), 3.5f * scale, Gold);
+
+            DrawHealthBar(new Rect(x, hy, w, hh), boss.Health / boss.MaxHealth, bossTrail, FlashSince(boss.LastHitTime));
+            for (int i = 1; i < 4; i++)
+                Fill(new Rect(x + w * i / 4f, hy, Mathf.Max(1f, scale), hh), new Color(0f, 0f, 0f, 0.45f));
+            if (!shows) return;
+            DrawPostureBar(new Rect(x, py, w, ph), boss);
+            if (boss.IsExposed) DrawOpenMark(new Rect(x, py, w, hy + hh - py), 11 * scale, boss.ExposedAt);
         }
 
         void DrawLockMarker(GameManager g)
@@ -427,6 +677,7 @@ namespace KingLastPiece
 
         void DrawPopups(GameManager g)
         {
+            if (g.IsEndless) { DrawMusouPopups(g); return; }
             var cam = g.Rig.Cam;
             var style = new GUIStyle(label) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.RoundToInt(22 * scale) };
             foreach (var p in g.Popups)
@@ -447,6 +698,477 @@ namespace KingLastPiece
                 }
                 Text(new Rect(sp.x - 60 * scale, Screen.height - sp.y - 15 * scale, 120 * scale, 30 * scale),
                     Mathf.RoundToInt(p.amount).ToString(), style, new Color(1f, 0.9f, 0.6f, a));
+            }
+        }
+
+        // ---------------------------------------------------------------- 무쌍 combat HUD (design doc §4.1, §5.1, §7.1, §9)
+
+        GUIStyle popStyle, popTagStyle, countStyle, comboStyle, comboSmall, eStyle, gaugeStyle;
+
+        static readonly Color CritGold = new Color(1f, 0.8f, 0.22f), CritOrange = new Color(1f, 0.52f, 0.12f),
+            CritRed = new Color(1f, 0.16f, 0.12f), CritPurple = new Color(0.78f, 0.4f, 1f);
+        static readonly Color Outline = new Color(0.03f, 0.02f, 0.02f, 0.85f);
+
+        /// <summary>Crit popup colour by tier: crit gold, first extra crit orange, second red, third and on purple (§7.1).</summary>
+        static Color CritColor(int tier) => tier <= 1 ? CritGold : tier == 2 ? CritOrange : tier == 3 ? CritRed : CritPurple;
+        static Color WithA(Color c, float a) => new Color(c.r, c.g, c.b, c.a * a);
+        /// <summary>Font pixel size rounded to even numbers (fewer dynamic font sizes while numbers pop).</summary>
+        static int Px(float px) => Mathf.Max(8, Mathf.RoundToInt(px * 0.5f) * 2);
+
+        /// <summary>Text with a four-way outline under it.</summary>
+        static void Outlined(Rect r, string text, GUIStyle style, Color c, Color outline, float w)
+        {
+            style.normal.textColor = outline;
+            GUI.Label(new Rect(r.x - w, r.y, r.width, r.height), text, style);
+            GUI.Label(new Rect(r.x + w, r.y, r.width, r.height), text, style);
+            GUI.Label(new Rect(r.x, r.y - w, r.width, r.height), text, style);
+            GUI.Label(new Rect(r.x, r.y + w, r.width, r.height), text, style);
+            style.normal.textColor = c;
+            GUI.Label(r, text, style);
+        }
+
+        /// <summary>Attack speed tier (§4.1): 0 under 150%, 1 150–200, 2 200–250, 3 250–300, 4 from 300%.</summary>
+        static int SpeedTier(PlayerController p)
+        {
+            float s = p.EffectiveStats.attackSpeed;
+            return s >= 3f ? 4 : s >= 2.5f ? 3 : s >= 2f ? 2 : s >= 1.5f ? 1 : 0;
+        }
+
+        /// <summary>Combo tier (§4.1): 10 연무, 50 난무, 100 폭풍, 200 광란.</summary>
+        static int ComboTier(int n) => PlayerController.ComboTier(n);
+        static readonly string[] ComboTitles = { "", "연무", "난무", "폭풍", "광란" };
+        static readonly Color[] ComboColors =
+        {
+            new Color(0.95f, 0.93f, 0.88f), new Color(0.45f, 0.95f, 1f), new Color(1f, 0.82f, 0.3f), new Color(1f, 0.42f, 0.15f), new Color(1f, 0.3f, 0.85f),
+        };
+
+        /// <summary>
+        /// 무쌍 per-frame HUD state: held popups released together, the combo's punches / tier-ups / shatter, the E skill
+        /// coming ready, the damage of the last second and the speed-tier screen edges.
+        /// </summary>
+        void UpdateMusouHud(GameManager g)
+        {
+            var p = g.Player;
+            float now = Time.unscaledTime;
+
+            // 오버드라이브: the numbers held back burst out together (a hair apart) when it ends.
+            if (HoldPopups && !holdingPopups) { holdingPopups = true; holdSince = now; }
+            else if (!HoldPopups && holdingPopups)
+            {
+                holdingPopups = false;
+                int n = 0;
+                for (int i = 0; i < g.Popups.Count; i++)
+                {
+                    var pp = g.Popups[i];
+                    if (pp.time < holdSince) continue;
+                    pp.time = now + 0.012f * n++;
+                    g.Popups[i] = pp;
+                }
+            }
+            if (!g.IsEndless || g.Director == null || g.Paused || g.State != GameManager.GameState.Playing) return;
+
+            int combo = p.ComboCounter;
+            if (combo > shownCombo)
+            {
+                comboPunchAt = now;
+                if (ComboTier(combo) > ComboTier(shownCombo)) comboTierAt = now;
+            }
+            else if (combo < shownCombo && shownCombo >= 10) { shatterValue = shownCombo; shatterAt = now; }
+            shownCombo = combo;
+
+            var skill = p.ESkill;
+            bool ready = skill == null || skill.Ready;
+            if (ready && !eWasReady) eReadyAt = now;
+            eWasReady = ready;
+
+            // Damage dealt over the last second (the run record's running total, sampled every frame).
+            float dealt = g.Record.damageDealt;
+            if (dealt < lastDealt) dealtSamples.Clear();
+            lastDealt = dealt;
+            dealtSamples.Enqueue((now, dealt));
+            while (dealtSamples.Count > 1 && dealtSamples.Peek().time < now - 1f) dealtSamples.Dequeue();
+            rollingDamage = Mathf.Max(0f, dealt - dealtSamples.Peek().dealt);
+
+            // Speed tiers 2+ streak the screen edges while the King keeps hitting.
+            float target = SpeedTier(p) >= 2 && combo > 0 ? 1f : 0f;
+            speedFxAlpha = Mathf.MoveTowards(speedFxAlpha, target, Time.unscaledDeltaTime * 3f);
+        }
+
+        /// <summary>
+        /// 무쌍 damage numbers. Size grows with the damage (×0.85 at 10 → ×2 at 1000, §5.1); 300+ is stamped in with a thick
+        /// red outline and a shake. Crits by <see cref="GameManager.DamagePopup.critTier"/> (§7.1): 1 gold, 2 orange "×2",
+        /// 3 red "×3", 4+ purple "×N" in a cracked glass border — each extra crit is its own popup, lifted a line per tier so
+        /// one target's sequence stacks upward. From speed tier 1 the plain numbers are small and flow down (§4.1).
+        /// Numbers held during 오버드라이브 (<see cref="HoldPopups"/>) are hidden until released.
+        /// </summary>
+        void DrawMusouPopups(GameManager g)
+        {
+            var cam = g.Rig.Cam;
+            popStyle ??= new GUIStyle(label) { alignment = TextAnchor.MiddleCenter, clipping = TextClipping.Overflow };
+            popTagStyle ??= new GUIStyle(label) { alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Overflow };
+            bool waterfall = SpeedTier(g.Player) >= 1;
+            float now = Time.unscaledTime;
+            foreach (var p in g.Popups)
+            {
+                if (holdingPopups && p.time >= holdSince) continue;
+                float age = now - p.time;
+                if (age < 0f || age > 0.9f) continue;
+                int tier = p.critTier;
+                bool flow = waterfall && tier == 0;
+                Vector3 sp = cam.WorldToScreenPoint(p.position + Vector3.up * (flow ? -age * 1.2f : age * 0.8f));
+                if (sp.z < 0f) continue;
+                float a = Mathf.Clamp01((0.9f - age) / 0.3f);
+                float size = Mathf.Lerp(0.85f, 2f, Mathf.Clamp01(Mathf.Log10(Mathf.Max(1f, p.amount) / 10f) / 2f));
+                if (flow) size *= 0.75f;
+                bool heavy = p.amount >= 300f;
+                float stamp = heavy && age < 0.08f ? Mathf.Lerp(1.4f, 1f, age / 0.08f) : 1f;
+                float pop = tier > 0 ? 1f + 0.35f * Mathf.Clamp01(1f - age / 0.15f) : 1f;
+                float px = (tier > 0 ? 34f : 22f) * scale * size * stamp * pop;
+                float x = sp.x, y = Screen.height - sp.y;
+                if (heavy && age < 0.15f)
+                {
+                    int f = Mathf.FloorToInt(now * 60f) % 997;
+                    float k = (1f - age / 0.15f) * 3f * scale;
+                    x += (Hash(f, 3) - 0.5f) * 2f * k;
+                    y += (Hash(f, 4) - 0.5f) * 2f * k;
+                }
+                if (tier >= 2) y -= (tier - 1) * 30f * scale;
+                popStyle.fontSize = Px(px);
+                string text = Mathf.RoundToInt(p.amount).ToString();
+                var r = new Rect(x - 200 * scale, y - px * 0.7f, 400 * scale, px * 1.4f);
+                Color c = tier == 0 ? new Color(1f, 0.9f, 0.6f, a) : WithA(CritColor(tier), a);
+                Color outline = heavy ? new Color(0.85f, 0.05f, 0.03f, a) : WithA(Outline, a);
+                float tw = tier >= 2 ? popStyle.CalcSize(new GUIContent(text)).x : 0f;
+                if (tier >= 4)
+                {
+                    // Cracked glass: a pale frame with hairline cracks off its corners, a violet pane behind the number.
+                    var box = new Rect(x - tw / 2f - 12 * scale, y - px * 0.55f, tw + 24 * scale, px * 1.1f);
+                    Fill(box, new Color(0.2f, 0.06f, 0.32f, 0.5f * a));
+                    var glass = new Color(0.88f, 0.82f, 1f, 0.9f * a);
+                    Frame(box, Mathf.Max(1f, 2f * scale), glass);
+                    float hair = Mathf.Max(1f, 1.2f * scale), crack = px * 0.35f;
+                    CornerCrack(new Vector2(box.x, box.y), new Vector2(-1f, -1f), crack, hair, glass);
+                    CornerCrack(new Vector2(box.xMax, box.yMax), new Vector2(1f, 1f), crack, hair, glass);
+                    Line(new Vector2(box.x + box.width * 0.3f, box.y), new Vector2(box.x + box.width * 0.42f, box.y + box.height * 0.45f), hair, glass);
+                }
+                Outlined(r, text, popStyle, c, outline, (heavy ? 3f : 1.5f) * scale);
+                if (tier >= 2)
+                {
+                    popTagStyle.fontSize = Px(px * 0.62f);
+                    Outlined(new Rect(x + tw / 2f + 4 * scale, y - px * 0.5f, 160 * scale, px), "×" + tier, popTagStyle, c, WithA(Outline, a), 1.5f * scale);
+                }
+            }
+        }
+
+        /// <summary>The stamped labels of <see cref="ShowCount"/>: pop in at ×1.6, float up, fade over the last 0.3 s.</summary>
+        void DrawCountLabels(GameManager g)
+        {
+            if (countLabels.Count == 0) return;
+            var cam = g.Rig.Cam;
+            countStyle ??= new GUIStyle(label) { alignment = TextAnchor.MiddleCenter, clipping = TextClipping.Overflow };
+            float now = Time.unscaledTime;
+            for (int i = countLabels.Count - 1; i >= 0; i--)
+            {
+                var c = countLabels[i];
+                float age = now - c.time;
+                if (age > CountLife || age < 0f) { if (age > CountLife) countLabels.RemoveAt(i); continue; }
+                Vector3 sp = cam.WorldToScreenPoint(c.position + Vector3.up * (1.6f + age * 0.7f));
+                if (sp.z < 0f) continue;
+                float pop = age < 0.1f ? Mathf.Lerp(1.6f, 1f, age / 0.1f) : 1f;
+                float a = Mathf.Clamp01((CountLife - age) / 0.3f);
+                float px = 40f * scale * c.size * pop;
+                countStyle.fontSize = Px(px);
+                var r = new Rect(sp.x - 200 * scale, Screen.height - sp.y - px * 0.7f, 400 * scale, px * 1.4f);
+                Outlined(r, c.text, countStyle, WithA(c.color, a), WithA(Outline, a), 2.5f * scale);
+            }
+        }
+
+        /// <summary>
+        /// Screen edges: 치명 폭주's pulsing red-gold glow (<see cref="EdgeGlow"/>), and from speed tier 2 (attack speed
+        /// 200%+) streaks rushing out at the edges while the King keeps hitting — denser per tier, with a cool smear from
+        /// tier 3 (§4.1 "가장자리 모션 블러"; the desaturation and lens effects are the speed tree's post-processing).
+        /// </summary>
+        void DrawScreenEdges(GameManager g)
+        {
+            if (Event.current.type != EventType.Repaint || g.Paused) return;
+            float W = Screen.width, H = Screen.height;
+            if (EdgeGlow > 0.01f)
+            {
+                float pulse = 0.75f + 0.25f * Mathf.Sin(Time.unscaledTime * 9f);
+                var old = GUI.color;
+                GUI.color = new Color(1f, 0.35f, 0.1f, 0.6f * EdgeGlow * pulse);
+                GUI.DrawTexture(new Rect(-W * 0.05f, -H * 0.05f, W * 1.1f, H * 1.1f), Vignette, ScaleMode.StretchToFill, true);
+                GUI.color = new Color(1f, 0.8f, 0.3f, 0.45f * EdgeGlow * pulse);
+                GUI.DrawTexture(new Rect(-W * 0.25f, -H * 0.25f, W * 1.5f, H * 1.5f), Vignette, ScaleMode.StretchToFill, true);
+                GUI.color = old;
+            }
+            if (speedFxAlpha <= 0.01f) return;
+            int tier = SpeedTier(g.Player);
+            if (tier >= 3)
+            {
+                var old = GUI.color;
+                GUI.color = new Color(0.55f, 0.62f, 0.7f, (tier >= 4 ? 0.32f : 0.22f) * speedFxAlpha);
+                GUI.DrawTexture(new Rect(-W * 0.08f, -H * 0.08f, W * 1.16f, H * 1.16f), Vignette, ScaleMode.StretchToFill, true);
+                GUI.color = old;
+            }
+            int n = tier >= 4 ? 46 : tier == 3 ? 34 : 22;
+            int frame = Mathf.FloorToInt(Time.unscaledTime * 20f) % 1000;   // a fresh set twenty times a second
+            var center = new Vector2(W / 2f, H / 2f);
+            float alpha = speedFxAlpha * (0.1f + 0.06f * tier);
+            for (int i = 0; i < n; i++)
+            {
+                int seed = i + frame * 97;
+                float h1 = Hash(seed, 11), h2 = Hash(seed, 12), h3 = Hash(seed, 13);
+                float ang = h1 * Mathf.PI * 2f;
+                var dir = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang));
+                var from = center + new Vector2(dir.x * W, dir.y * H) * (0.36f + 0.12f * h2);
+                float len = (90f + 220f * h3) * scale * (0.6f + 0.2f * tier);
+                Line(from, from + dir * len, (1.5f + 2.5f * h3) * scale, new Color(0.85f, 0.95f, 1f, alpha * (0.5f + 0.5f * h2)));
+            }
+        }
+
+        /// <summary>
+        /// Held effects' gauges (<see cref="ItemEffect.HudGauge"/>: 오버드라이브, 기 저금통, 치명 콤보…), one row each under
+        /// the health panel: the effect's label in its colour over a thin bar.
+        /// </summary>
+        void DrawEffectGauges(PlayerController p)
+        {
+            var list = p.Hub.Effects;
+            if (list.Count == 0) return;
+            gaugeStyle ??= new GUIStyle(label) { alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Overflow };
+            gaugeStyle.fontSize = Px(16f * scale);
+            float x = 34 * scale, y = 190 * scale, w = 230 * scale, h = 8 * scale, line = 34 * scale;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (!list[i].HudGauge(out float f, out string text, out Color c)) continue;
+                Fill(new Rect(x - 8 * scale, y - 3 * scale, w + 16 * scale, line - 4 * scale), new Color(0f, 0f, 0f, 0.35f));
+                Text(new Rect(x, y, w, 18 * scale), text ?? "", gaugeStyle, c);
+                var bar = new Rect(x, y + 19 * scale, w, h);
+                float fill = Mathf.Clamp01(f);
+                Fill(new Rect(bar.x - 1f, bar.y - 1f, bar.width + 2f, bar.height + 2f), new Color(0f, 0f, 0f, 0.8f));
+                Fill(new Rect(bar.x, bar.y, bar.width * fill, bar.height), c);
+                Fill(new Rect(bar.x, bar.y, bar.width * fill, bar.height * 0.4f), new Color(1f, 1f, 1f, 0.25f));
+                y += line;
+            }
+        }
+
+        /// <summary>
+        /// Right side (§4.1): the combo (<see cref="PlayerController.ComboCounter"/>) as a big number that punches on every
+        /// hit, steps up in size and colour at 10 / 50 / 100 / 200 with its title (연무 · 난무 · 폭풍 · 광란), and breaks in two
+        /// when it resets from 10+. Under it 광속의 왕관's chain pips (<see cref="ChainStep"/>) and, from speed tier 1, the
+        /// damage of the last second.
+        /// </summary>
+        void DrawCombo(GameManager g)
+        {
+            float now = Time.unscaledTime, W = Screen.width, H = Screen.height;
+            comboStyle ??= new GUIStyle(big) { alignment = TextAnchor.MiddleRight, clipping = TextClipping.Overflow };
+            comboSmall ??= new GUIStyle(label) { alignment = TextAnchor.MiddleRight, clipping = TextClipping.Overflow };
+            float right = W - 56 * scale, cy = H * 0.36f, boxW = 520 * scale;
+            int n = shownCombo;
+            if (n >= 2)
+            {
+                int tier = ComboTier(n);
+                Color c = ComboColors[tier];
+                float punch = 1f + 0.18f * Mathf.Clamp01(1f - (now - comboPunchAt) / 0.1f);
+                float px = 70f * (1f + 0.15f * tier) * punch * scale;
+                comboStyle.fontSize = Px(px);
+                var r = new Rect(right - boxW, cy - px * 0.65f, boxW, px * 1.3f);
+                float tierAge = now - comboTierAt;
+                Color num = tier > 0 && tierAge < 0.25f ? Color.Lerp(Color.white, c, tierAge / 0.25f) : c;
+                Outlined(r, n.ToString(), comboStyle, num, Outline, 2.5f * scale);
+                comboSmall.fontSize = Px(18f * scale);
+                float y2 = cy + 70f * (1f + 0.15f * tier) * scale * 0.55f;
+                Text(new Rect(right - boxW, y2, boxW, 22 * scale), "콤보", comboSmall, new Color(c.r, c.g, c.b, 0.8f));
+                if (tier > 0)
+                {
+                    float tp = tierAge < 0.3f ? Mathf.Lerp(1.7f, 1f, tierAge / 0.3f) : 1f;
+                    comboSmall.fontSize = Px(32f * scale * tp);
+                    Outlined(new Rect(right - boxW, y2 + 22 * scale, boxW, 42 * scale), ComboTitles[tier], comboSmall, c, Outline, 2f * scale);
+                    // The combo's bonus (무쌍): attack power and speed.
+                    float bonus = g.Player != null ? g.Player.ComboBonus : 0f;
+                    if (bonus > 0f)
+                    {
+                        comboSmall.fontSize = Px(16f * scale);
+                        Text(new Rect(right - boxW, y2 + 66 * scale, boxW, 22 * scale), $"공격력·공격 속도 +{Mathf.RoundToInt(bonus * 100f)}%", comboSmall,
+                            new Color(c.r, c.g, c.b, 0.85f));
+                    }
+                }
+            }
+            float shatterAge = now - shatterAt;
+            if (shatterAge >= 0f && shatterAge < 0.8f) DrawComboShatter(right, cy, boxW, shatterAge);
+
+            // 광속의 왕관: the chain's pips, flashing on the finisher.
+            float py = cy + 150 * scale;
+            float flashAge = now - ChainFlashAt;
+            bool flash = flashAge >= 0f && flashAge < 0.4f;
+            if (ChainStep > 0 || flash)
+            {
+                int len = Mathf.Max(1, ChainLength);
+                float d = 7f * scale, gap = 20f * scale;
+                float x0 = right - (len - 1) * gap - d;
+                float fa = flash ? 1f - flashAge / 0.4f : 0f;
+                for (int i = 0; i < len; i++)
+                {
+                    var pc = new Vector2(x0 + i * gap, py);
+                    bool on = flash || i < ChainStep;
+                    float s = d * (i == len - 1 ? 1.4f : 1f) * (1f + 0.6f * fa);
+                    Diamond(pc, s + 2f * scale, new Color(0f, 0f, 0f, 0.7f));
+                    Diamond(pc, s, on ? Color.Lerp(new Color(0.45f, 0.95f, 1f), Color.white, fa) : new Color(0.15f, 0.18f, 0.22f, 0.9f));
+                }
+                comboSmall.fontSize = Px(18f * scale * (1f + 0.5f * fa));
+                Text(new Rect(right - 300 * scale, py + 12 * scale, 300 * scale, 26 * scale), flash ? $"{len}연계!" : $"{ChainStep} / {len}", comboSmall,
+                    Color.Lerp(new Color(0.75f, 0.95f, 1f), Color.white, fa));
+                py += 50 * scale;
+            }
+
+            if (SpeedTier(g.Player) >= 1 && rollingDamage >= 1f)
+            {
+                comboSmall.fontSize = Px(16f * scale);
+                Text(new Rect(right - 400 * scale, py, 400 * scale, 22 * scale), "초당 피해", comboSmall, new Color(1f, 1f, 1f, 0.6f));
+                comboSmall.fontSize = Px(36f * scale);
+                Outlined(new Rect(right - 400 * scale, py + 22 * scale, 400 * scale, 44 * scale), Mathf.RoundToInt(rollingDamage).ToString("N0"),
+                    comboSmall, new Color(1f, 0.9f, 0.6f), Outline, 2f * scale);
+            }
+        }
+
+        /// <summary>The combo breaking: a crack, the number splits into two halves that part and fall, shards fly off.</summary>
+        void DrawComboShatter(float right, float cy, float boxW, float age)
+        {
+            int tier = ComboTier(shatterValue);
+            Color c = ComboColors[tier];
+            float a = 1f - Mathf.Clamp01(age / 0.8f);
+            float px = 70f * (1f + 0.15f * tier) * scale;
+            comboStyle.fontSize = Px(px);
+            float h = px * 1.3f;
+            var r = new Rect(right - boxW, cy - h / 2f, boxW, h);
+            string text = shatterValue.ToString();
+            float tw = comboStyle.CalcSize(new GUIContent(text)).x;
+            float fall = 900f * scale * age * age, spread = 70f * scale * age;
+            GUI.BeginGroup(new Rect(r.x - spread * 0.4f, r.y - spread * 0.5f + fall * 0.6f, boxW, h / 2f));
+            Outlined(new Rect(0f, 0f, boxW, h), text, comboStyle, WithA(c, a), WithA(Outline, a), 2.5f * scale);
+            GUI.EndGroup();
+            GUI.BeginGroup(new Rect(r.x + spread * 0.5f, r.y + h / 2f + spread * 0.3f + fall, boxW, h / 2f));
+            Outlined(new Rect(0f, -h / 2f, boxW, h), text, comboStyle, WithA(c, a), WithA(Outline, a), 2.5f * scale);
+            GUI.EndGroup();
+            if (age < 0.12f)
+            {
+                float ca = 1f - age / 0.12f;
+                Line(new Vector2(right - tw - 8 * scale, cy - 4 * scale), new Vector2(right - tw * 0.45f, cy + 5 * scale), 3f * scale, new Color(1f, 1f, 1f, ca));
+                Line(new Vector2(right - tw * 0.45f, cy + 5 * scale), new Vector2(right + 8 * scale, cy - 3 * scale), 3f * scale, new Color(1f, 1f, 1f, ca));
+            }
+            for (int i = 0; i < 12; i++)
+            {
+                float h1 = Hash(i, 21), h2 = Hash(i, 22), h3 = Hash(i, 23);
+                var v = new Vector2((h1 - 0.5f) * 520f, -(160f + 320f * h2)) * scale;
+                var p = new Vector2(right - tw * (0.1f + 0.8f * h3), cy) + v * age + new Vector2(0f, 800f * scale * age * age);
+                Diamond(p, (3f + 4f * h2) * scale * (0.4f + 0.6f * a), WithA(Color.Lerp(c, Color.white, 0.5f), a));
+            }
+        }
+
+        Item eItem;
+        ESkillEffect eItemOf;
+
+        /// <summary>
+        /// Bottom centre (§9): the held E skill — its item picture on a round plate, a cooldown ring filling clockwise
+        /// (<see cref="ESkillEffect.CooldownProgress"/>) with the seconds left, a gold rim and a pop + ring when it comes
+        /// ready, and the key badge.
+        /// </summary>
+        void DrawESkill(PlayerController p)
+        {
+            var skill = p.ESkill;
+            if (skill == null) return;
+            if (eItemOf != skill)
+            {
+                eItemOf = skill;
+                eItem = null;
+                for (int i = p.Items.Count - 1; i >= 0 && eItem == null; i--)
+                    if (p.Items[i].effectId == skill.Id || (p.Items[i].kind == ItemKind.ESkill && p.Items[i].id == skill.Id)) eItem = p.Items[i];
+            }
+            float now = Time.unscaledTime;
+            bool ready = skill.Ready;
+            float readyAge = now - eReadyAt;
+            float R = 32f * scale * (ready && readyAge < 0.25f ? 1f + 0.25f * (1f - readyAge / 0.25f) : 1f);
+            var c = new Vector2(Screen.width / 2f, Screen.height - 44f * scale);   // just under the boss bar (its bottom is 82 px up)
+            var dim = new Color(0.35f, 0.32f, 0.28f);
+            Disc(c, R + 6f * scale, new Color(0f, 0f, 0f, 0.75f));
+            Disc(c, R + 1f * scale, ready ? Gold : dim);
+            Disc(c, R - 1f * scale, new Color(0.04f, 0.04f, 0.05f, 0.95f));
+            float side = R * 1.3f;
+            var icon = new Rect(c.x - side / 2f, c.y - side / 2f, side, side);
+            if (eItem != null && eItem.Icon != null)
+            {
+                var old = GUI.color;
+                GUI.color = ready ? Color.white : new Color(0.42f, 0.42f, 0.45f, 1f);
+                GUI.DrawTexture(icon, eItem.Icon, ScaleMode.ScaleToFit);
+                GUI.color = old;
+            }
+            else Diamond(c, R * 0.42f, ready ? Gold : dim);
+            Arc(c, R + 3f * scale, 4f * scale, skill.CooldownProgress, ready ? Gold : new Color(0.55f, 0.85f, 1f), new Color(0.1f, 0.1f, 0.12f, 0.9f));
+            eStyle ??= new GUIStyle(label) { alignment = TextAnchor.MiddleCenter, clipping = TextClipping.Overflow };
+            if (!ready)
+            {
+                eStyle.fontSize = Px(26f * scale);
+                Outlined(new Rect(c.x - R, c.y - R, 2f * R, 2f * R), Mathf.CeilToInt(skill.CooldownLeft).ToString(), eStyle, Color.white, Outline, 2f * scale);
+            }
+            else
+            {
+                float glow = 0.25f + 0.2f * Mathf.Sin(now * 4f);
+                Arc(c, R + 8f * scale, 2f * scale, 1f, new Color(Gold.r, Gold.g, Gold.b, glow), Color.clear);
+                if (readyAge >= 0f && readyAge < 0.45f)
+                    Arc(c, R + 6f * scale + 34f * scale * readyAge / 0.45f, 3f * scale, 1f, new Color(1f, 0.95f, 0.75f, 1f - readyAge / 0.45f), Color.clear);
+            }
+            // Key badge, lower right of the plate.
+            var kb = new Rect(c.x + R * 0.5f, c.y + R * 0.2f, 24 * scale, 24 * scale);
+            Fill(kb, new Color(0.05f, 0.045f, 0.05f, 0.95f));
+            Frame(kb, Mathf.Max(1f, 1.5f * scale), ready ? Gold : dim);
+            eStyle.fontSize = Px(15f * scale);
+            Text(kb, "E", eStyle, ready ? new Color(1f, 0.95f, 0.85f) : new Color(0.7f, 0.68f, 0.64f));
+        }
+
+        static Texture2D disc;
+
+        /// <summary>A filled anti-aliased circle.</summary>
+        static void Disc(Vector2 center, float radius, Color c)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            if (disc == null)
+            {
+                const int N = 64;
+                disc = new Texture2D(N, N, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "Disc" };
+                var px = new Color32[N * N];
+                for (int y = 0; y < N; y++)
+                for (int x = 0; x < N; x++)
+                {
+                    float dx = x + 0.5f - N / 2f, dy = y + 0.5f - N / 2f;
+                    float a = Mathf.Clamp01(N / 2f - Mathf.Sqrt(dx * dx + dy * dy));
+                    px[y * N + x] = new Color32(255, 255, 255, (byte)(a * 255f));
+                }
+                disc.SetPixels32(px);
+                disc.Apply();
+            }
+            var old = GUI.color;
+            GUI.color = c;
+            GUI.DrawTexture(new Rect(center.x - radius, center.y - radius, radius * 2f, radius * 2f), disc, ScaleMode.StretchToFill, true);
+            GUI.color = old;
+        }
+
+        /// <summary>A ring of short segments clockwise from the top: the first <paramref name="frac"/> lit, the rest <paramref name="off"/>.</summary>
+        static void Arc(Vector2 center, float radius, float thick, float frac, Color on, Color off)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            const int N = 48;
+            float seg = 2f * Mathf.PI * radius / N * 1.08f;
+            var m = GUI.matrix;
+            for (int i = 0; i < N; i++)
+            {
+                float t = (i + 0.5f) / N;
+                bool lit = t <= frac;
+                if (!lit && off.a <= 0f) continue;
+                float ang = -90f + 360f * t;
+                var p = center + new Vector2(Mathf.Cos(ang * Mathf.Deg2Rad), Mathf.Sin(ang * Mathf.Deg2Rad)) * radius;
+                GUIUtility.RotateAroundPivot(ang + 90f, p);
+                Fill(new Rect(p.x - seg / 2f, p.y - thick / 2f, seg, thick), lit ? on : off);
+                GUI.matrix = m;
             }
         }
 
@@ -497,7 +1219,7 @@ namespace KingLastPiece
                     gc);
                 y += 26 * scale;
                 int i = 0;
-                foreach (var it in Upgrades.All)
+                foreach (var it in ItemCatalog.All)
                 {
                     if (it.grade != grade) continue;
                     var r = new Rect(gx + (i % cols) * cell, y + (i / cols) * cell, icon, icon);
@@ -541,34 +1263,56 @@ namespace KingLastPiece
         {
             var arena = PracticeArena.Instance;
             if (arena == null) return;
+            if (arena.AreaMenuOpen)
+            {
+                DrawAreaMenu(arena);
+                return;
+            }
             if (arena.ItemPanelOpen)
             {
                 DrawItemTestPanel(arena, GameManager.Instance.Player);
                 return;
             }
             var g = GameManager.Instance;
-            float w = 430 * scale, x = Screen.width - w - 24 * scale, y = 24 * scale, line = 26 * scale;
-            string[] rows =
+            if (arena.Current == PracticeArena.Area.Motion) DrawMotionLabels(arena, g);
+
+            var rows = new System.Collections.Generic.List<string>();
+            switch (arena.Current)
             {
-                "1-5   폰 / 나이트 / 비숍 / 룩 / 퀸 소환",
-                "6     체스메가트론 (보스)     8  2페이즈",
-                $"7     보스 다음 패턴: {arena.MegatronPatternName}",
-                $"F1-F4 원거리 반격: {AttackStyles.RangedCounters[arena.BossRangedPreviewIndex].koName} (기본 2안)",
-                $"F5-F8 근거리 반격: {AttackStyles.CloseCounters[Mathf.Max(0, arena.BossClosePreviewIndex)].koName} (기본 1안)",
-                "X     기물 제거          C   연습장 초기화",
-                $"G     무적: {(arena.Invincible ? "켜짐" : "꺼짐")}",
-                $"I     무한 기력: {(arena.InfiniteStamina ? "켜짐" : "꺼짐")}",
-                $"H     히트스톱: {(g.HitStopEnabled ? "켜짐" : "꺼짐")}",
-                $"V     체스판 슬롯 표시: {(arena.SlotViewOn ? "켜짐" : "꺼짐")}",
-                $"E     소환 단계: {(arena.SpawnTier == 0 ? "일반" : "다크 " + new string('I', arena.SpawnTier))}",
-                "T     아이템 테스트 창 (클릭해서 적용)",
-            };
-            Fill(new Rect(x, y, w, (rows.Length + 1.6f) * line + 16 * scale), new Color(0f, 0f, 0f, 0.6f));
+                case PracticeArena.Area.Sparring:
+                    rows.Add("1-5   폰 / 나이트 / 비숍 / 룩 / 퀸 소환");
+                    rows.Add($"E     소환: {(arena.SpawnDark ? "다크" : "일반")}");
+                    rows.Add("X     기물 제거");
+                    break;
+                case PracticeArena.Area.Boss:
+                    rows.Add("6     체스메가트론 다시 소환     8  2페이즈");
+                    rows.Add($"7     보스 다음 패턴: {arena.MegatronPatternName}");
+                    rows.Add($"F1-F4 원거리 반격: {AttackStyles.RangedCounters[arena.BossRangedPreviewIndex].koName} (기본 2안)");
+                    rows.Add($"F5-F8 근거리 반격: {AttackStyles.CloseCounters[arena.BossClosePreviewIndex >= 0 ? arena.BossClosePreviewIndex : 2].koName} (기본 3안)");
+                    break;
+                case PracticeArena.Area.Items:
+                    rows.Add("T     아이템 테스트 창 (클릭해서 적용)");
+                    break;
+                case PracticeArena.Area.Motion:
+                    rows.Add("1-3   모션 선택     우클릭/K  강공격");
+                    rows.Add($"{PracticeArena.MotionNames[arena.MotionIndex]}: {PracticeArena.MotionDetails[arena.MotionIndex]}");
+                    break;
+            }
+            rows.Add("C     구역 초기화");
+            rows.Add($"G     무적: {(arena.Invincible ? "켜짐" : "꺼짐")}");
+            rows.Add($"I     무한 기력: {(arena.InfiniteStamina ? "켜짐" : "꺼짐")}");
+            rows.Add($"H     히트스톱: {(g.HitStopEnabled ? "켜짐" : "꺼짐")}");
+            rows.Add($"V     체스판 슬롯 표시: {(arena.SlotViewOn ? "켜짐" : "꺼짐")}");
+
+            float w = 520 * scale, x = Screen.width - w - 24 * scale, y = 24 * scale, line = 26 * scale;
+            Fill(new Rect(x, y, w, (rows.Count + 2.8f) * line + 16 * scale), new Color(0f, 0f, 0f, 0.6f));
             x += 14 * scale;
             y += 8 * scale;
-            Text(new Rect(x, y, w, line), "연습장  —  로열 앙상블", label, Gold);
-            y += line * 1.4f;
+            Text(new Rect(x, y, w, line), $"훈련소  —  {PracticeArena.AreaNames[(int)arena.Current]}", label, Gold);
+            y += line * 1.2f;
             var row = new GUIStyle(label) { fontStyle = FontStyle.Normal };
+            Text(new Rect(x, y, w, line), "B     구역 이동", row, new Color(1f, 0.92f, 0.65f));
+            y += line * 1.4f;
             foreach (var r in rows)
             {
                 Text(new Rect(x, y, w, line), r, row, new Color(0.85f, 0.82f, 0.75f));
@@ -576,27 +1320,67 @@ namespace KingLastPiece
             }
         }
 
+        /// <summary>Training ground ▸ B: a card per area; click one (or press its number) to travel there.</summary>
+        void DrawAreaMenu(PracticeArena arena)
+        {
+            var e = Event.current;
+            Vector2 mouse = e.mousePosition;
+            int n = PracticeArena.AreaNames.Length;
+            float cw = 520 * scale, ch = 92 * scale, gap = 14 * scale;
+            float ph = 90 * scale + n * (ch + gap) + 40 * scale, pw = cw + 60 * scale;
+            var panel = new Rect((Screen.width - pw) / 2f, (Screen.height - ph) / 2f, pw, ph);
+            Fill(new Rect(0, 0, Screen.width, Screen.height), new Color(0f, 0f, 0f, 0.5f));
+            Fill(new Rect(panel.x - 2 * scale, panel.y - 2 * scale, panel.width + 4 * scale, panel.height + 4 * scale), new Color(Gold.r, Gold.g, Gold.b, 0.8f));
+            Fill(panel, new Color(0.05f, 0.045f, 0.05f, 0.97f));
+            Text(new Rect(panel.x, panel.y + 16 * scale, panel.width, 40 * scale), "훈련소  —  어디로 갈까요?", mid, Gold);
+
+            var nameStyle = new GUIStyle(label) { fontSize = Mathf.RoundToInt(26 * scale) };
+            var lineStyle = new GUIStyle(small) { fontSize = Mathf.RoundToInt(17 * scale) };
+            float y = panel.y + 80 * scale;
+            for (int i = 0; i < n; i++)
+            {
+                var card = new Rect(panel.x + 30 * scale, y, cw, ch);
+                bool here = (int)arena.Current == i, hot = card.Contains(mouse);
+                Fill(card, hot ? new Color(0.20f, 0.15f, 0.07f, 0.95f) : new Color(1f, 1f, 1f, 0.06f));
+                Frame(card, Mathf.Max(1f, (hot || here ? 2.5f : 1.5f) * scale), new Color(Gold.r, Gold.g, Gold.b, hot || here ? 1f : 0.35f));
+                Text(new Rect(card.x + 20 * scale, card.y + 12 * scale, cw - 40 * scale, 36 * scale),
+                    $"{i + 1}   {PracticeArena.AreaNames[i]}{(here ? "   · 현재 위치" : "")}", nameStyle, hot ? new Color(1f, 0.95f, 0.85f) : new Color(0.85f, 0.82f, 0.75f));
+                Text(new Rect(card.x + 52 * scale, card.y + 52 * scale, cw - 72 * scale, 28 * scale), PracticeArena.AreaLines[i], lineStyle,
+                    new Color(Gold.r, Gold.g, Gold.b, hot ? 1f : 0.7f));
+                if (hot && e.type == EventType.MouseDown) { arena.GoTo((PracticeArena.Area)i); e.Use(); return; }
+                y += ch + gap;
+            }
+            Text(new Rect(panel.x, panel.yMax - 36 * scale, panel.width, 28 * scale), "클릭 또는 숫자키로 이동      B  닫기", lineStyle,
+                new Color(1f, 1f, 1f, 0.5f));
+        }
+
+        /// <summary>The comparison area: each motion's name over its spot, the chosen one in gold.</summary>
+        void DrawMotionLabels(PracticeArena arena, GameManager g)
+        {
+            if (g.Rig == null || g.Rig.Cam == null) return;
+            var style = new GUIStyle(label) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.RoundToInt(24 * scale) };
+            for (int i = 0; i < PracticeArena.MotionNames.Length; i++)
+            {
+                Vector3 sp = g.Rig.Cam.WorldToScreenPoint(PracticeArena.MotionStation(i) + new Vector3(0f, 3.4f, 2f));
+                if (sp.z < 0f) continue;
+                var r = new Rect(sp.x - 160 * scale, Screen.height - sp.y - 18 * scale, 320 * scale, 36 * scale);
+                Fill(r, new Color(0f, 0f, 0f, 0.6f));
+                bool on = arena.MotionIndex == i;
+                Text(r, PracticeArena.MotionNames[i] + (on ? "  ◀ 킹" : ""), style, on ? new Color(1f, 0.85f, 0.45f) : Color.white);
+            }
+        }
+
         void DrawJustDodge(GameManager g)
         {
-            if (!g.SlowMoActive) return;
+            if (!g.SlowMoActive || SuppressSlowMoTint) return;
+            // 무쌍: a blink of slow motion on a huge blow (power feedback, ~0.1 s) is not a perfect dodge — no tint for it.
+            if (g.IsEndless && g.SlowMoLength < 0.5f) return;
             // Cool tint + letterbox while time is slowed.
             float a = Mathf.Clamp01(g.SlowMoRemaining / 0.3f);
             Fill(new Rect(0, 0, Screen.width, Screen.height), new Color(0.25f, 0.45f, 0.8f, 0.12f * a));
             float bar = 50 * scale * a;
             Fill(new Rect(0, 0, Screen.width, bar), new Color(0, 0, 0, 0.8f));
             Fill(new Rect(0, Screen.height - bar, Screen.width, bar), new Color(0, 0, 0, 0.8f));
-
-            var p = g.Player;
-            if (p.IsCountering) return;
-            Text(new Rect(0, Screen.height * 0.28f, Screen.width, 50 * scale), "완벽한 회피", mid,
-                new Color(0.6f, 0.9f, 1f, a));
-            if (p.CounterReady)
-            {
-                float blink = 0.6f + 0.4f * Mathf.Sin(Time.unscaledTime * 14f);
-                Text(new Rect(0, Screen.height * 0.28f + 46 * scale, Screen.width, 36 * scale),
-                    p.CounterTargetsBoss ? "좌클릭 — 보스 반격" : "좌클릭 — 로열 스로", small,
-                    new Color(1f, 0.9f, 0.6f, a * blink));
-            }
         }
 
         void DrawControlsHint()
@@ -607,96 +1391,539 @@ namespace KingLastPiece
                 new Color(1f, 1f, 1f, 0.45f));
         }
 
-        /// <summary>
-        /// Title: the hall darkened to a vignette, a serif "KING" between gold rules, the Korean subtitle and tagline, the
-        /// mode cards, the best run and the online ranking. (How to play lives in the pause menu now.)
-        /// </summary>
-        void DrawTitle(GameManager g)
+        static readonly Color Ember = new Color(1f, 0.45f, 0.2f);   // 무쌍 accent (the normal mode's is Gold)
+
+        GUIStyle Sized(ref GUIStyle cache, GUIStyle basis, float px, TextAnchor anchor)
         {
-            float t = Time.unscaledTime;
-            float W = Screen.width, H = Screen.height;
-            Fill(new Rect(0, 0, W, H), new Color(0f, 0f, 0f, 0.5f));
+            cache ??= new GUIStyle(basis);
+            cache.alignment = anchor;
+            cache.fontSize = Mathf.RoundToInt(px * scale);
+            return cache;
+        }
+
+        /// <summary>A bar texture whose end caps (texture pixels) keep their proportions at the rect's height; the middle stretches.</summary>
+        static void Bar(Rect r, Texture2D tex, float capL, float capR, Color tint)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            float s = r.height / tex.height, w = tex.width;
+            float l = capL * s, rr = capR * s;
             var old = GUI.color;
-            GUI.color = new Color(0f, 0f, 0f, 0.85f);
-            GUI.DrawTexture(new Rect(-W * 0.1f, -H * 0.1f, W * 1.2f, H * 1.2f), Vignette, ScaleMode.StretchToFill, true);
+            GUI.color = tint;
+            GUI.DrawTextureWithTexCoords(new Rect(r.x, r.y, l, r.height), tex, new Rect(0f, 0f, capL / w, 1f));
+            GUI.DrawTextureWithTexCoords(new Rect(r.x + l, r.y, r.width - l - rr, r.height), tex, new Rect(capL / w, 0f, 1f - (capL + capR) / w, 1f));
+            GUI.DrawTextureWithTexCoords(new Rect(r.xMax - rr, r.y, rr, r.height), tex, new Rect(1f - capR / w, 0f, capR / w, 1f));
             GUI.color = old;
-
-            float fade = Mathf.Clamp01(g.StateTime / 1.2f);
-            float cy = H * 0.24f;
-            var ivory = new Color(0.95f, 0.92f, 0.85f, fade);
-            var gold = new Color(Gold.r, Gold.g, Gold.b, fade);
-
-            // Gold rule with a diamond above the title.
-            float rule = 420 * scale;
-            Fill(new Rect((W - rule) / 2f, cy - 18 * scale, rule, 2 * scale), new Color(Gold.r, Gold.g, Gold.b, 0.7f * fade));
-            Diamond(new Vector2(W / 2f, cy - 17 * scale), 7 * scale, gold);
-
-            Text(new Rect(0, cy, W, 170 * scale), "K I N G", title, ivory);
-            Text(new Rect(0, cy + 168 * scale, W, 56 * scale), "마 지 막   기 물", new GUIStyle(mid) { fontSize = Mathf.RoundToInt(38 * scale) }, gold);
-
-            // Divider: line · three diamonds · line.
-            float dy = cy + 244 * scale, half = 190 * scale;
-            Fill(new Rect(W / 2f - half - 30 * scale, dy, half, 1.5f * scale), new Color(Gold.r, Gold.g, Gold.b, 0.55f * fade));
-            Fill(new Rect(W / 2f + 30 * scale, dy, half, 1.5f * scale), new Color(Gold.r, Gold.g, Gold.b, 0.55f * fade));
-            for (int i = -1; i <= 1; i++) Diamond(new Vector2(W / 2f + i * 18 * scale, dy + 1 * scale), (i == 0 ? 6 : 4) * scale, gold);
-
-            Text(new Rect(0, dy + 22 * scale, W, 40 * scale), "모든 백색 기물이 쓰러졌다.  판 위에 남은 것은 왕 하나뿐.", small,
-                new Color(0.82f, 0.79f, 0.72f, fade));
-            // Mode select: two framed cards; ←/→ (or the mouse) to choose, Enter / click to start.
-            (string name, string line)[] modes =
-            {
-                ("일반 모드", "10 라운드  ·  흑색 군대와 체스메가트론을 무너뜨려라"),
-                ("무쌍 모드", "30분 생존  ·  끝없는 흑색 군대  ·  레벨업 강화"),
-            };
-            var e = Event.current;
-            float bw = 330 * scale, bh = 104 * scale, gap = 34 * scale;
-            float bx0 = (W - (2 * bw + gap)) / 2f, by = H * 0.62f;
-            bool mouseMoved = e.type == EventType.Repaint && (e.mousePosition - lastMouse).sqrMagnitude > 1f;
-            if (e.type == EventType.Repaint) lastMouse = e.mousePosition;
-            float blink = 0.55f + 0.45f * Mathf.Sin(t * 3f);
-            for (int i = 0; i < modes.Length; i++)
-            {
-                var b = new Rect(bx0 + i * (bw + gap), by, bw, bh);
-                if (mouseMoved && b.Contains(e.mousePosition)) g.TitleChoice = i;
-                if (e.type == EventType.MouseDown && b.Contains(e.mousePosition)) { g.TitleChoice = i; g.ChooseMode(i); e.Use(); }
-                bool on = g.TitleChoice == i;
-                if (on) b.y -= 4 * scale;
-                ModeCard(b, on, blink, fade);
-                // Name, a short gold rule under it (full when chosen), the line.
-                Text(new Rect(b.x, b.y + 14 * scale, b.width, 44 * scale), modes[i].name, new GUIStyle(mid) { fontSize = Mathf.RoundToInt(30 * scale) },
-                    on ? new Color(1f, 0.95f, 0.85f, fade) : new Color(0.72f, 0.69f, 0.63f, fade));
-                float ruleW = (on ? 120f : 44f) * scale;
-                Fill(new Rect(b.center.x - ruleW / 2f, b.y + 60 * scale, ruleW, Mathf.Max(1f, 1.2f * scale)),
-                    new Color(Gold.r, Gold.g, Gold.b, (on ? 0.85f : 0.3f) * fade));
-                Diamond(new Vector2(b.center.x, b.y + 60.6f * scale), 3.2f * scale, new Color(Gold.r, Gold.g, Gold.b, (on ? 1f : 0.4f) * fade));
-                Text(new Rect(b.x, b.y + 68 * scale, b.width, 28 * scale), modes[i].line, new GUIStyle(small) { fontSize = Mathf.RoundToInt(16 * scale) },
-                    on ? new Color(Gold.r, Gold.g, Gold.b, fade) : new Color(0.58f, 0.56f, 0.52f, fade));
-            }
-            Text(new Rect(0, by + bh + 22 * scale, W, 30 * scale), "← →  모드 선택      ENTER / START  시작", new GUIStyle(small) { fontSize = Mathf.RoundToInt(19 * scale) },
-                new Color(1f, 1f, 1f, (0.45f + 0.35f * blink) * fade));
-            Text(new Rect(0, by + bh + 54 * scale, W, 28 * scale), "조작법은 게임 중  Esc  일시정지 메뉴에서 볼 수 있습니다",
-                new GUIStyle(small) { fontSize = Mathf.RoundToInt(16 * scale) }, new Color(1f, 1f, 1f, 0.35f * fade));
-
-            // The selected mode's best run, just above the cards.
-            bool musou = g.TitleChoice == 1;
-            string best = musou
-                ? BestRecord.Exists
-                    ? $"무쌍 모드 최고 기록   {BestRecord.FormatTime(BestRecord.Time)} 생존  ·  레벨 {BestRecord.Level}  ·  포획 {BestRecord.Kills}  ·  {BestRecord.Date}"
-                    : "무쌍 모드 최고 기록   아직 없음"
-                : NormalRecord.Exists
-                    ? $"일반 모드 최고 기록   사망 {NormalRecord.Deaths}회  ·  {BestRecord.FormatTime(NormalRecord.Time)}  ·  {NormalRecord.Date}"
-                    : "일반 모드 최고 기록   아직 없음";
-            Diamond(new Vector2(W / 2f - 400 * scale, by - 26 * scale), 4 * scale, gold);
-            Diamond(new Vector2(W / 2f + 400 * scale, by - 26 * scale), 4 * scale, gold);
-            Text(new Rect(0, by - 42 * scale, W, 32 * scale), best, new GUIStyle(small) { fontSize = Mathf.RoundToInt(18 * scale) },
-                new Color(Gold.r, Gold.g, Gold.b, 0.9f * fade));
-
-            DrawOnlineRanking(OnlineBoard.For(musou), musou, new Rect(W - 400 * scale, H * 0.2f, 360 * scale, 0f), fade);
         }
 
         /// <summary>
-        /// 무쌍 mode's end of run: "체크메이트" (or "승리!" after the full 30 minutes), then the play record (time survived,
-        /// level, damage dealt and taken…) and a confirm button back to the title.
+        /// Title (laid out at 1080p and scaled by the screen height, hit area = drawn rectangle): the logo top left, the ranking top
+        /// right, and in the bottom-left column 게임 시작 / 옵션 / 종료, a separator and the mode switch, over the selected mode's
+        /// backdrop (see <see cref="TitleTableau"/>). The mode changes the accent colour and the tint. ←/→ the mode, ↑/↓ the
+        /// button, Enter / Start presses it.
+        /// </summary>
+        void DrawTitle(GameManager g)
+        {
+            float W = Screen.width, H = Screen.height;
+            var e = Event.current;
+            bool musou = g.TitleChoice == 1;
+            Color accent = musou ? Ember : Gold;
+            Color skinTint = musou ? new Color(1f, 0.58f, 0.46f) : Color.white;
+            bool live = !g.TitleOptions && !g.TitleUpgrades;   // a window over the title takes the mouse
+            float fade = Mathf.Clamp01(g.StateTime / 1.0f);
+            skinTint.a = fade;
+
+            if (e.type == EventType.Repaint)
+            {
+                // The mode's tint over the scene, a dark fade from the left edge behind the menu, and a soft vignette.
+                Fill(new Rect(0f, 0f, W, H), musou ? new Color(0.9f, 0.3f, 0.08f, 0.10f) : new Color(0.2f, 0.4f, 0.85f, 0.10f));
+                if (leftFade == null)
+                {
+                    // Opaque at the left edge, clear at the right: one smooth ramp (no strip seams).
+                    const int N = 128;
+                    leftFade = new Texture2D(N, 1, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "LeftFade" };
+                    var px = new Color32[N];
+                    for (int i = 0; i < N; i++) { float t = i / (N - 1f); px[i] = new Color32(255, 255, 255, (byte)(255f * (1f - t) * (1f - t))); }
+                    leftFade.SetPixels32(px);
+                    leftFade.Apply();
+                }
+                var fadeOld = GUI.color;
+                GUI.color = new Color(0f, 0f, 0f, 0.7f);
+                GUI.DrawTexture(new Rect(0f, 0f, W * 0.5f, H), leftFade, ScaleMode.StretchToFill, true);
+                GUI.color = fadeOld;
+                var old = GUI.color;
+                GUI.color = new Color(0f, 0f, 0f, 0.6f);
+                GUI.DrawTexture(new Rect(-W * 0.1f, -H * 0.1f, W * 1.2f, H * 1.2f), Vignette, ScaleMode.StretchToFill, true);
+                GUI.color = old;
+            }
+
+            var ivory = new Color(0.95f, 0.92f, 0.85f, fade);
+            float M = 96 * scale, colW = 400 * scale;
+
+            // Logo block, left aligned.
+            Text(new Rect(M, 84 * scale, 900 * scale, 130 * scale), "K I N G", Sized(ref styleLogo, title, 110, TextAnchor.MiddleLeft), ivory);
+            Text(new Rect(M + 4 * scale, 84 * scale + 124 * scale, 700 * scale, 40 * scale), "마 지 막   기 물",
+                Sized(ref styleLogoSub, mid, 30, TextAnchor.MiddleLeft), new Color(accent.r, accent.g, accent.b, fade));
+
+            // Column, bottom up: mode switch (64), 28 gap, 종료 / 옵션 / (무쌍: 킹 강화) / 게임 시작 (60 each, 10 apart); bottom edge 96
+            // above the screen bottom.
+            int buttons = g.TitleButtons;
+            float bh = 60 * scale, gap = 10 * scale, swH = 64 * scale, sepGap = 28 * scale;
+            float swY = H - M - swH;
+            float quitY = swY - sepGap - bh;
+            float startY = quitY - (buttons - 1) * (bh + gap);
+
+            // The selected mode: one line about it and the best run, just above 게임 시작.
+            string desc = musou ? "20분  ·  끝없는 흑색 군대  ·  20:00 체스메가트론을 쓰러뜨려라" : "10 라운드  ·  흑색 군대를 무너뜨려라";
+            string best = musou
+                ? BestRecord.Exists
+                    ? BestRecord.Cleared
+                        ? $"최고 기록  클리어 {BestRecord.FormatTime(BestRecord.Time)}  ·  레벨 {BestRecord.Level}  ·  포획 {BestRecord.Kills}"
+                        : $"최고 기록  {BestRecord.FormatTime(BestRecord.Time)} 생존  ·  레벨 {BestRecord.Level}  ·  포획 {BestRecord.Kills}"
+                    : "최고 기록  아직 없음"
+                : NormalRecord.Exists
+                    ? $"최고 기록  사망 {NormalRecord.Deaths}회  ·  {BestRecord.FormatTime(NormalRecord.Time)}"
+                    : "최고 기록  아직 없음";
+            var infoStyle = Sized(ref styleMenuInfo, small, 16, TextAnchor.MiddleLeft);
+            Text(new Rect(M, startY - 58 * scale, colW + 200 * scale, 24 * scale), desc, infoStyle, new Color(0.82f, 0.79f, 0.72f, fade));
+            Text(new Rect(M, startY - 34 * scale, colW + 200 * scale, 24 * scale), best, infoStyle, new Color(accent.r, accent.g, accent.b, 0.95f * fade));
+
+            // Buttons: hover (mouse moved) and ↑/↓ move the focus, click or Enter presses.
+            string[] labels = g.TitleHasTutorial ? TitleLabelsNormal : g.TitleHasUpgrades ? TitleLabelsMusou : TitleLabelsMusouOther;
+            bool moved = e.type == EventType.Repaint && (e.mousePosition - lastMouse).sqrMagnitude > 1f;
+            if (e.type == EventType.Repaint) lastMouse = e.mousePosition;
+            var btnStyle = Sized(ref styleMenuBtn, mid, 26, TextAnchor.MiddleLeft);
+            for (int i = 0; i < labels.Length; i++)
+            {
+                var b = new Rect(M, startY + i * (bh + gap), colW, bh);
+                if (live)
+                {
+                    if (moved && b.Contains(e.mousePosition) && g.TitleFocus != i) { g.TitleFocus = i; Sfx.Play("UI_Hover"); }
+                    if (e.type == EventType.MouseDown && e.button == 0 && b.Contains(e.mousePosition))
+                    {
+                        e.Use();
+                        g.PressTitleButton(i);
+                        return;
+                    }
+                }
+                bool on = g.TitleFocus == i;
+                if (on && texBtnSelected != null) Bar(b, texBtnSelected, BtnSelectedCapL, BtnCap, skinTint);
+                else if (!on && texBtnIdle != null) Bar(b, texBtnIdle, BtnCap, BtnCap, skinTint);
+                else
+                {
+                    Fill(b, on ? new Color(0.17f, 0.14f, 0.1f, 0.92f * fade) : new Color(0.05f, 0.055f, 0.07f, 0.85f * fade));
+                    Frame(b, Mathf.Max(1f, (on ? 2.5f : 1.5f) * scale), new Color(accent.r, accent.g, accent.b, (on ? 1f : 0.35f) * fade));
+                    if (on) Fill(new Rect(b.x, b.y, 14 * scale, b.height), new Color(accent.r, accent.g, accent.b, fade));
+                }
+                Text(new Rect(b.x + 52 * scale, b.y, b.width - 52 * scale, b.height), labels[i], btnStyle,
+                    on ? new Color(1f, 0.95f, 0.85f, fade) : new Color(0.8f, 0.77f, 0.7f, fade));
+                if (g.TitleHasUpgrades && i == 1)
+                    Text(new Rect(b.x, b.y, b.width - 24 * scale, b.height), $"코인 {MetaProgress.Coins:N0}", Sized(ref styleMenuCoins, small, 17, TextAnchor.MiddleRight),
+                        new Color(1f, 0.85f, 0.4f, fade));
+            }
+
+            // Separator in the gap above the mode switch (the whole picture at the column width: same proportions).
+            float sepBottom = quitY + bh;
+            if (texSeparator != null)
+            {
+                float sh = Mathf.Min(sepGap, colW * texSeparator.height / texSeparator.width);
+                if (e.type == EventType.Repaint)
+                {
+                    var old = GUI.color;
+                    GUI.color = skinTint;
+                    GUI.DrawTexture(new Rect(M, sepBottom + (sepGap - sh) / 2f, colW, sh), texSeparator, ScaleMode.StretchToFill, true);
+                    GUI.color = old;
+                }
+            }
+            else Fill(new Rect(M, sepBottom + sepGap / 2f, colW, Mathf.Max(1f, 2 * scale)), new Color(accent.r, accent.g, accent.b, 0.5f * fade));
+
+            // Mode switch: click toggles (←/→ in GameManager).
+            var sw = new Rect(M, swY, colW, swH);
+            if (live && e.type == EventType.MouseDown && e.button == 0 && sw.Contains(e.mousePosition))
+            {
+                g.TitleChoice = 1 - g.TitleChoice;
+                Sfx.Play("UI_Hover");
+                e.Use();
+                return;
+            }
+            if (texModeSwitch != null) Bar(sw, texModeSwitch, ModeSwitchCap, ModeSwitchCap, skinTint);
+            else
+            {
+                Fill(sw, new Color(0.05f, 0.055f, 0.07f, 0.88f * fade));
+                Frame(sw, Mathf.Max(1f, 2f * scale), new Color(accent.r, accent.g, accent.b, 0.7f * fade));
+            }
+            string modeName = musou ? "무쌍 모드" : "일반 모드";
+            var swStyle = Sized(ref styleOptBtn, mid, 24, TextAnchor.MiddleCenter);
+            Text(sw, texModeSwitch != null ? modeName : $"<   {modeName}   >", swStyle, new Color(accent.r, accent.g, accent.b, fade));
+
+            // Hint, bottom right.
+            Text(new Rect(W - M - 760 * scale, H - M - 28 * scale, 760 * scale, 28 * scale), "↑ ↓  선택      ← →  모드      ENTER / START  시작",
+                Sized(ref styleMenuHint, small, 18, TextAnchor.MiddleRight), new Color(1f, 1f, 1f, 0.5f * fade));
+
+            DrawOnlineRanking(OnlineBoard.For(musou), musou, new Rect(W - (96 + 380) * scale, 84 * scale, 380 * scale, 0f), fade);
+
+            if (g.TitleOptions) DrawTitleOptions(g);
+            if (g.TitleUpgrades) DrawKingUpgrades(g);
+        }
+
+        // ---------------------------------------------------------------- king upgrades (무쌍 title ▸ 킹 강화, design doc §15.2)
+
+        int upFocus;          // focused tile (MetaProgress.Count: the close button)
+        int upDetail;         // tile shown in the detail panel (the last focused one)
+        bool upOpen;
+        int upFlashRow = -1;
+        float upFlashAt = -10f;
+        Vector2 upLastMouse;
+        bool upFlashOk;
+
+        const int UpCols = 5;
+        int UpTiles => MetaProgress.Count;
+        int UpClose => MetaProgress.Count;
+
+        void BuyKingUpgrade(int tile)
+        {
+            bool ok = MetaProgress.Buy((MetaProgress.Upgrade)tile);
+            upFlashRow = tile;
+            upFlashAt = Time.unscaledTime;
+            upFlashOk = ok;
+            Sfx.Play(ok ? "UI_Title_Start" : "UI_Back");
+        }
+
+        void CloseKingUpgrades(GameManager g)
+        {
+            Sfx.Play("UI_Back");
+            g.TitleUpgrades = false;
+        }
+
+        void FocusUpgrade(int i)
+        {
+            if (i == upFocus) return;
+            upFocus = i;
+            if (i < UpTiles) upDetail = i;
+            Sfx.Play("UI_Hover");
+        }
+
+        /// <summary>
+        /// Keyboard / pad for 킹 강화: arrows walk the tile grid (↓ past the last row, or ↑ from the first, reaches 닫기),
+        /// Enter / A buys the focused tile's next rank (or closes on 닫기), Esc / B closes.
+        /// </summary>
+        void UpdateKingUpgradesInput(GameManager g)
+        {
+            if (g.State != GameManager.GameState.Title || !g.TitleUpgrades) { upOpen = false; return; }
+            if (!upOpen) { upOpen = true; upFocus = upDetail = 0; return; }   // the press that opened it does nothing more
+            if (GameInput.Back) { CloseKingUpgrades(g); return; }
+            int h = GameInput.MenuStep, v = GameInput.MenuVStep;
+            if (upFocus == UpClose)
+            {
+                if (v != 0) FocusUpgrade(upDetail);
+            }
+            else if (h != 0)
+            {
+                int row = upFocus / UpCols, rowStart = row * UpCols, rowLen = Mathf.Min(UpCols, UpTiles - rowStart);
+                FocusUpgrade(rowStart + (upFocus - rowStart + h + rowLen) % rowLen);
+            }
+            else if (v != 0)
+            {
+                int next = upFocus + v * UpCols;
+                int lastRow = (UpTiles - 1) / UpCols;
+                if (next < 0) next = UpClose;                                         // ↑ from the top row: 닫기
+                else if (next >= UpTiles) next = upFocus / UpCols < lastRow ? UpTiles - 1 : UpClose;
+                FocusUpgrade(next);
+            }
+            if (GameInput.Confirm)
+            {
+                if (upFocus == UpClose) CloseKingUpgrades(g);
+                else BuyKingUpgrade(upFocus);
+            }
+        }
+
+        /// <summary>
+        /// 킹 강화 (§15.2), laid out like a survivors-style power-up shop: coins top right, a grid of upgrade tiles (name,
+        /// icon from Resources/UpgradeIcons, rank pips), and below it a detail panel for the focused tile — big icon, name,
+        /// what it does, current → next bonus, the next rank's cost and the 강화 button — then 닫기. Mouse: hover or click
+        /// focuses a tile, double-click or 강화 buys. Keys and pad: see <see cref="UpdateKingUpgradesInput"/>. Bought ranks
+        /// apply from the next run.
+        /// </summary>
+        void DrawKingUpgrades(GameManager g)
+        {
+            float W = Screen.width, H = Screen.height;
+            var e = Event.current;
+            Fill(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.62f));
+            float pw = 1180 * scale, ph = 1000 * scale;
+            var panel = new Rect((W - pw) / 2f, (H - ph) / 2f, pw, ph);
+            Skin(panel, skinFramePanel, new Color(0.025f, 0.03f, 0.04f, 0.94f));
+            Text(new Rect(0, panel.y + 34 * scale, W, 50 * scale), "킹 강화", mid, Color.white);
+            Text(new Rect(0, panel.y + 84 * scale, W, 26 * scale), "방향키  선택      Enter / A  강화      Esc / B  닫기      강화는 다음 무쌍부터 적용됩니다",
+                Sized(ref styleOptHint, small, 15, TextAnchor.MiddleCenter), new Color(1f, 1f, 1f, 0.45f));
+
+            // Coins held, top right.
+            int coins = MetaProgress.Coins;
+            var coinStyle = Sized(ref styleUpCoins, label, 24, TextAnchor.MiddleRight);
+            var coinRect = new Rect(panel.xMax - 380 * scale, panel.y + 40 * scale, 320 * scale, 40 * scale);
+            Text(coinRect, $"{coins:N0}", coinStyle, new Color(1f, 0.86f, 0.42f));
+            float cw = coinStyle.CalcSize(new GUIContent($"{coins:N0}")).x;
+            CoinDisc(new Vector2(coinRect.xMax - cw - 20 * scale, coinRect.center.y), 11 * scale);
+            Text(new Rect(coinRect.x - 200 * scale, coinRect.y, coinRect.xMax - cw - 36 * scale - (coinRect.x - 200 * scale), coinRect.height), "보유 코인",
+                Sized(ref styleUpCost, small, 18, TextAnchor.MiddleRight), new Color(0.85f, 0.82f, 0.75f));
+
+            // Its own last mouse position: the title under it has already taken this frame's.
+            bool moved = e.type == EventType.Repaint && (e.mousePosition - upLastMouse).sqrMagnitude > 1f;
+            if (e.type == EventType.Repaint) upLastMouse = e.mousePosition;
+            float now = Time.unscaledTime;
+
+            // ---- tile grid
+            float tw = 196 * scale, th = 168 * scale, gap = 16 * scale;
+            float gridW = UpCols * tw + (UpCols - 1) * gap;
+            float gx = panel.center.x - gridW / 2f, gy = panel.y + 126 * scale;
+            int rows = (UpTiles + UpCols - 1) / UpCols;
+            var tileName = Sized(ref styleUpName, label, 18, TextAnchor.MiddleCenter);
+            for (int i = 0; i < UpTiles; i++)
+            {
+                var u = (MetaProgress.Upgrade)i;
+                var def = MetaProgress.Defs[i];
+                int rank = MetaProgress.Rank(u), cost = MetaProgress.Cost(u);
+                bool maxed = cost < 0, afford = !maxed && coins >= cost;
+                int col = i % UpCols, row = i / UpCols;
+                // A short last row is centred under the full ones.
+                int inRow = Mathf.Min(UpCols, UpTiles - row * UpCols);
+                float rowX = panel.center.x - (inRow * tw + (inRow - 1) * gap) / 2f;
+                var tile = new Rect(rowX + col * (tw + gap), gy + row * (th + gap), tw, th);
+                if (moved && tile.Contains(e.mousePosition)) FocusUpgrade(i);
+                if (e.type == EventType.MouseDown && e.button == 0 && tile.Contains(e.mousePosition))
+                {
+                    e.Use();
+                    FocusUpgrade(i);
+                    if (e.clickCount >= 2) BuyKingUpgrade(i);
+                }
+                bool on = upFocus == i;
+                Fill(tile, maxed ? new Color(0.2f, 0.15f, 0.05f, 0.92f) : on ? new Color(0.13f, 0.11f, 0.07f, 0.95f) : new Color(0.055f, 0.06f, 0.07f, 0.92f));
+                Frame(tile, (on ? 3f : 1.5f) * scale, on ? Gold : maxed ? new Color(Gold.r, Gold.g, Gold.b, 0.65f) : new Color(1f, 1f, 1f, 0.16f));
+                float flash = upFlashRow == i ? Mathf.Clamp01(1f - (now - upFlashAt) / 0.45f) : 0f;
+                if (flash > 0f) Fill(tile, upFlashOk ? new Color(1f, 0.85f, 0.4f, 0.4f * flash) : new Color(0.9f, 0.15f, 0.1f, 0.35f * flash));
+
+                Text(new Rect(tile.x, tile.y + 6 * scale, tile.width, 28 * scale), def.name, tileName,
+                    maxed || afford ? Gold : new Color(0.8f, 0.76f, 0.68f));
+                float isz = 92 * scale;
+                var iconRect = new Rect(tile.center.x - isz / 2f, tile.y + 38 * scale, isz, isz);
+                var icon = MetaProgress.Icon(u);
+                if (icon != null && e.type == EventType.Repaint)
+                    GUI.DrawTexture(iconRect, icon, ScaleMode.ScaleToFit, true, 0f, afford || maxed ? Color.white : new Color(0.62f, 0.62f, 0.62f, 1f), 0f, 6f * scale);
+                RankPips(new Vector2(tile.center.x, tile.yMax - 20 * scale), def.maxRank, rank, 14 * scale, 5 * scale);
+                if (maxed) Text(new Rect(tile.xMax - 58 * scale, tile.y + 38 * scale, 50 * scale, 22 * scale), "MAX",
+                    Sized(ref styleUpBtn, label, 15, TextAnchor.MiddleCenter), new Color(1f, 0.86f, 0.42f));
+            }
+
+            // ---- detail panel (the focused tile, or the last one when 닫기 is focused)
+            var du = (MetaProgress.Upgrade)upDetail;
+            var dd = MetaProgress.Defs[upDetail];
+            int dRank = MetaProgress.Rank(du), dCost = MetaProgress.Cost(du);
+            bool dMax = dCost < 0, dAfford = !dMax && coins >= dCost;
+            var detail = new Rect(gx, gy + rows * th + (rows - 1) * gap + 22 * scale, gridW, 196 * scale);
+            Fill(detail, new Color(0.04f, 0.045f, 0.055f, 0.95f));
+            Frame(detail, 2f * scale, new Color(Gold.r, Gold.g, Gold.b, 0.55f));
+            float dflash = upFlashRow == upDetail ? Mathf.Clamp01(1f - (now - upFlashAt) / 0.45f) : 0f;
+            if (dflash > 0f) Fill(detail, upFlashOk ? new Color(1f, 0.85f, 0.4f, 0.18f * dflash) : new Color(0.9f, 0.15f, 0.1f, 0.18f * dflash));
+            var bigIcon = new Rect(detail.x + 22 * scale, detail.y + 22 * scale, 152 * scale, 152 * scale);
+            var dIcon = MetaProgress.Icon(du);
+            if (dIcon != null && e.type == EventType.Repaint) GUI.DrawTexture(bigIcon, dIcon, ScaleMode.ScaleToFit, true, 0f, Color.white, 0f, 8f * scale);
+            float tx = bigIcon.xMax + 26 * scale, textW = detail.xMax - 300 * scale - tx;
+            Text(new Rect(tx, detail.y + 16 * scale, textW, 40 * scale), dd.name, Sized(ref styleUpDetailName, label, 30, TextAnchor.MiddleLeft), Gold);
+            RankPips(new Vector2(tx + dd.maxRank * 11 * scale, detail.y + 72 * scale), dd.maxRank, dRank, 18 * scale, 6 * scale);
+            var descStyle = Sized(ref styleUpDesc, small, 19, TextAnchor.UpperLeft);
+            descStyle.wordWrap = true;
+            Text(new Rect(tx, detail.y + 92 * scale, textW, 54 * scale), dd.desc ?? "", descStyle, new Color(0.92f, 0.89f, 0.82f));
+            string values = dMax ? $"{MetaProgress.Format(du, dRank)}   (최대 단계)" : $"{MetaProgress.Format(du, dRank)}   →   {MetaProgress.Format(du, dRank + 1)}";
+            Text(new Rect(tx, detail.y + 148 * scale, textW, 32 * scale), values, Sized(ref styleUpValue, label, 22, TextAnchor.MiddleLeft),
+                dMax ? new Color(1f, 0.86f, 0.42f) : new Color(0.55f, 0.95f, 0.55f));
+
+            // Cost and the 강화 button, right side of the detail panel.
+            var costRect = new Rect(detail.xMax - 270 * scale, detail.y + 34 * scale, 240 * scale, 40 * scale);
+            var costStyle = Sized(ref styleUpCostBig, label, 26, TextAnchor.MiddleRight);
+            string costText = dMax ? "—" : $"{dCost:N0}";
+            Text(costRect, costText, costStyle, dMax ? new Color(1f, 1f, 1f, 0.4f) : dAfford ? new Color(1f, 0.86f, 0.42f) : new Color(1f, 0.45f, 0.38f));
+            if (!dMax) CoinDisc(new Vector2(costRect.xMax - costStyle.CalcSize(new GUIContent(costText)).x - 20 * scale, costRect.center.y), 12 * scale);
+            var buy = new Rect(detail.xMax - 270 * scale, detail.yMax - 92 * scale, 240 * scale, 66 * scale);
+            if (e.type == EventType.MouseDown && e.button == 0 && buy.Contains(e.mousePosition)) { e.Use(); BuyKingUpgrade(upDetail); }
+            bool bHotBuy = dAfford && (buy.Contains(e.mousePosition) || upFocus == upDetail);
+            Skin(buy, bHotBuy ? skinButtonActive : skinButtonIdle,
+                dAfford ? (bHotBuy ? new Color(0.36f, 0.27f, 0.1f) : new Color(0.24f, 0.18f, 0.07f)) : new Color(0.08f, 0.08f, 0.08f));
+            Text(buy, dMax ? "최대" : dAfford ? "강화" : "코인 부족", Sized(ref styleOptBtn, mid, 24, TextAnchor.MiddleCenter),
+                dAfford ? new Color(1f, 0.95f, 0.85f) : new Color(1f, 1f, 1f, 0.35f));
+
+            // ---- 닫기
+            var b = new Rect(panel.center.x - 140 * scale, detail.yMax + 20 * scale, 280 * scale, 54 * scale);
+            if (moved && b.Contains(e.mousePosition)) FocusUpgrade(UpClose);
+            if (e.type == EventType.MouseDown && e.button == 0 && b.Contains(e.mousePosition)) { e.Use(); CloseKingUpgrades(g); return; }
+            bool bHot = b.Contains(e.mousePosition) || upFocus == UpClose;
+            Skin(b, bHot ? skinButtonActive : skinButtonIdle, bHot ? new Color(0.24f, 0.18f, 0.08f, 0.95f) : new Color(0.06f, 0.055f, 0.06f, 0.95f));
+            Text(b, "닫기", Sized(ref styleOptBtn, mid, 24, TextAnchor.MiddleCenter), new Color(1f, 0.95f, 0.85f));
+        }
+
+        /// <summary>A gold coin mark.</summary>
+        static void CoinDisc(Vector2 c, float r)
+        {
+            Disc(c, r, new Color(0.55f, 0.38f, 0.08f));
+            Disc(c, r * 0.82f, new Color(1f, 0.82f, 0.32f));
+        }
+
+        /// <summary>Rank pips centred on <paramref name="center"/>: gold squares for the ranks bought, hollow for the rest.</summary>
+        static void RankPips(Vector2 center, int max, int rank, float size, float gap)
+        {
+            float w = max * size + (max - 1) * gap, x = center.x - w / 2f;
+            for (int k = 0; k < max; k++)
+            {
+                var r = new Rect(x + k * (size + gap), center.y - size / 2f, size, size);
+                Fill(r, new Color(Gold.r * 0.75f, Gold.g * 0.75f, Gold.b * 0.75f, 0.95f));
+                float inset = Mathf.Max(1.5f, size * 0.16f);
+                Fill(new Rect(r.x + inset, r.y + inset, r.width - 2 * inset, r.height - 2 * inset),
+                    k < rank ? new Color(1f, 0.86f, 0.42f) : new Color(0.06f, 0.055f, 0.06f));
+            }
+        }
+
+        // ---------------------------------------------------------------- options (title ▸ 옵션, pause ▸ 옵션 tab)
+
+        const int OptionsTab = 3;
+        const int OptionRows = 4, CloseRow = 4;
+        static readonly string[] OptionNames = { "마우스 감도", "마스터 볼륨", "음악 볼륨", "효과음 볼륨" };
+        int optFocus = -1, dragRow = -1;   // focused row (-1: the pause tab bar); the slider being dragged
+        bool optionsOpen;
+
+        static float OptionGet(int i) => i switch
+        {
+            0 => GameSettings.MouseSensitivity,
+            1 => GameSettings.MasterVolume,
+            2 => GameSettings.MusicVolume,
+            _ => GameSettings.SfxVolume,
+        };
+
+        static void OptionSet(int i, float v)
+        {
+            switch (i)
+            {
+                case 0: GameSettings.MouseSensitivity = v; break;
+                case 1: GameSettings.MasterVolume = v; break;
+                case 2: GameSettings.MusicVolume = v; break;
+                default: GameSettings.SfxVolume = v; break;
+            }
+        }
+
+        static float OptionToT(int i, float v) => i == 0 ? Mathf.InverseLerp(GameSettings.SensitivityMin, GameSettings.SensitivityMax, v) : v;
+
+        static float Snap(int i, float v) => i == 0 ? Mathf.Round(v / 0.05f) * 0.05f : Mathf.Round(v * 100f) / 100f;
+
+        static float TToOption(int i, float t) => Snap(i, i == 0 ? Mathf.Lerp(GameSettings.SensitivityMin, GameSettings.SensitivityMax, t) : t);
+
+        void AdjustOption(int i, int dir)
+        {
+            OptionSet(i, Snap(i, OptionGet(i) + dir * (i == 0 ? 0.1f : 0.05f)));
+            GameSettings.Flush();
+            Sfx.Play("UI_Hover");
+        }
+
+        void CloseOptions(GameManager g)
+        {
+            GameSettings.Flush();
+            dragRow = -1;
+            Sfx.Play("UI_Back");
+            if (g.State == GameManager.GameState.Title) g.TitleOptions = false;
+            else pauseTab = 0;
+        }
+
+        /// <summary>
+        /// Keyboard / pad for the options (Update: wasPressedThisFrame): ↑/↓ the row, ←/→ the value, Enter on 닫기 (and Esc / B
+        /// on the title) closes. In the pause menu the focus starts on the tab bar, where ←/→ switch tabs as usual.
+        /// </summary>
+        void UpdateOptionsInput(GameManager g)
+        {
+            bool title = g.State == GameManager.GameState.Title && g.TitleOptions;
+            bool pause = g.Paused && pauseTab == OptionsTab;
+            if (!title && !pause) { optionsOpen = false; dragRow = -1; return; }
+            if (!optionsOpen) { optionsOpen = true; optFocus = title ? 0 : -1; }
+
+            if (title && GameInput.Back) { CloseOptions(g); return; }
+            int v = GameInput.MenuVStep;
+            if (v != 0)
+            {
+                optFocus = title ? (optFocus + v + OptionRows + 1) % (OptionRows + 1) : Mathf.Clamp(optFocus + v, -1, CloseRow);
+                Sfx.Play("UI_Hover");
+            }
+            int h = GameInput.MenuStep;
+            if (h != 0 && optFocus >= 0 && optFocus < OptionRows) AdjustOption(optFocus, h);
+            if (optFocus == CloseRow && GameInput.Confirm) CloseOptions(g);
+        }
+
+        void DrawTitleOptions(GameManager g)
+        {
+            float W = Screen.width, H = Screen.height;
+            Fill(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.62f));
+            float pw = 850 * scale, ph = 640 * scale;
+            var panel = new Rect((W - pw) / 2f, (H - ph) / 2f, pw, ph);
+            Skin(panel, skinFramePanel, new Color(0.025f, 0.03f, 0.04f, 0.94f));
+            Text(new Rect(0, panel.y + 40 * scale, W, 50 * scale), "옵션", mid, Color.white);
+            Text(new Rect(0, panel.y + 94 * scale, W, 26 * scale), "↑ ↓  항목      ← →  조정      Esc / B  닫기",
+                Sized(ref styleOptHint, small, 15, TextAnchor.MiddleCenter), new Color(1f, 1f, 1f, 0.45f));
+            DrawOptions(new Rect((W - 760 * scale) / 2f, panel.y + 140 * scale, 760 * scale, 0f));
+        }
+
+        /// <summary>
+        /// The options rows — 마우스 감도 (0.2×–3×) and the master / music / effects volumes (0–100 %) as sliders, then 닫기. Mouse:
+        /// press and drag on a slider (the drag follows the mouse outside the track until release); keys: see
+        /// <see cref="UpdateOptionsInput"/>. Used by the title window and the pause menu's 옵션 tab.
+        /// </summary>
+        void DrawOptions(Rect area)
+        {
+            var g = GameManager.Instance;
+            var e = Event.current;
+            var nameStyle = Sized(ref styleOptLabel, label, 22, TextAnchor.MiddleLeft);
+            var valueStyle = Sized(ref styleOptValue, small, 22, TextAnchor.MiddleRight);
+            float rowH = 64 * scale, pitch = 72 * scale;
+            for (int i = 0; i < OptionRows; i++)
+            {
+                var row = new Rect(area.x, area.y + i * pitch, area.width, rowH);
+                if (optFocus == i) Fill(row, new Color(Gold.r, Gold.g, Gold.b, 0.16f));
+                else if (i % 2 == 0) Fill(row, new Color(1f, 1f, 1f, 0.04f));
+                Text(new Rect(row.x + 24 * scale, row.y, 230 * scale, row.height), OptionNames[i], nameStyle, Gold);
+
+                var valueRect = new Rect(row.xMax - 24 * scale - 96 * scale, row.y, 96 * scale, row.height);
+                float trackX = row.x + 270 * scale;
+                var track = new Rect(trackX, row.center.y - 8 * scale, valueRect.x - 20 * scale - trackX, 16 * scale);
+                var hit = new Rect(track.x - 8 * scale, row.y, track.width + 16 * scale, row.height);
+
+                if (e.type == EventType.MouseDown && e.button == 0 && hit.Contains(e.mousePosition)) { dragRow = i; optFocus = i; }
+                if (dragRow == i && (e.type == EventType.MouseDown || e.type == EventType.MouseDrag))
+                {
+                    OptionSet(i, TToOption(i, Mathf.Clamp01((e.mousePosition.x - track.x) / track.width)));
+                    e.Use();
+                }
+                if (dragRow == i && e.rawType == EventType.MouseUp) { dragRow = -1; GameSettings.Flush(); }
+
+                float value = OptionGet(i), t = OptionToT(i, value);
+                Fill(track, new Color(0.05f, 0.045f, 0.05f, 0.95f));
+                Fill(new Rect(track.x, track.y, track.width * t, track.height), new Color(Gold.r * 0.9f, Gold.g * 0.9f, Gold.b * 0.9f, 0.95f));
+                Fill(new Rect(track.x, track.y, track.width * t, track.height * 0.42f), new Color(1f, 0.95f, 0.8f, 0.3f));
+                Frame(track, Mathf.Max(1f, 1.5f * scale), new Color(Gold.r, Gold.g, Gold.b, 0.5f));
+                if (i == 0)
+                {
+                    float dx = track.x + track.width * OptionToT(0, GameSettings.SensitivityDefault);   // the 1× mark
+                    Fill(new Rect(dx - scale, track.y - 5 * scale, Mathf.Max(1f, 2 * scale), track.height + 10 * scale), new Color(1f, 1f, 1f, 0.4f));
+                }
+                var knob = new Rect(track.x + track.width * t - 6 * scale, track.center.y - 15 * scale, 12 * scale, 30 * scale);
+                Fill(new Rect(knob.x - 2 * scale, knob.y - 2 * scale, knob.width + 4 * scale, knob.height + 4 * scale), new Color(0f, 0f, 0f, 0.8f));
+                Fill(knob, dragRow == i || optFocus == i ? new Color(1f, 0.95f, 0.8f) : new Color(0.93f, 0.9f, 0.83f));
+
+                Text(valueRect, i == 0 ? $"{value:0.00}x" : $"{Mathf.RoundToInt(value * 100f)}%", valueStyle, new Color(0.93f, 0.9f, 0.83f));
+            }
+
+            var b = new Rect(area.center.x - 140 * scale, area.y + OptionRows * pitch + 24 * scale, 280 * scale, 56 * scale);
+            if (e.type == EventType.MouseDown && e.button == 0 && b.Contains(e.mousePosition)) { e.Use(); CloseOptions(g); return; }
+            bool hot = b.Contains(e.mousePosition) || optFocus == CloseRow;
+            Skin(b, hot ? skinButtonActive : skinButtonIdle,
+                hot ? new Color(0.24f, 0.18f, 0.08f, 0.95f) : new Color(0.06f, 0.055f, 0.06f, 0.95f));
+            Text(b, "닫기", Sized(ref styleOptBtn, mid, 24, TextAnchor.MiddleCenter), new Color(1f, 0.95f, 0.85f));
+        }
+
+        /// <summary>
+        /// 무쌍 mode's end of run: "체크메이트" (or "승리!" when the 체스메가트론 fell), then the play record (time survived,
+        /// level, damage dealt and taken…, the coins earned and held) and a confirm button back to the title.
         /// </summary>
         void DrawResults(GameManager g)
         {
@@ -706,10 +1933,13 @@ namespace KingLastPiece
             var d = g.Director;
             float survived = d != null ? d.Elapsed : g.RunTime;
             Fill(new Rect(0, 0, W, H), new Color(0f, 0f, 0f, 0.72f * a));
+            Skin(new Rect((W - 720 * scale) / 2f, H * 0.035f, 720 * scale, 860 * scale),
+                skinTitlePanel, new Color(0f, 0f, 0f, 0.55f), a);
             Text(new Rect(0, H * 0.07f, W, 120 * scale), won ? "승리!" : "체크메이트", big,
                 won ? new Color(Gold.r, Gold.g, Gold.b, a) : new Color(0.78f, 0.07f, 0.05f, a));
-            string head = won ? "30분을 버텨냈다" : "왕이 쓰러졌다";
+            string head = won ? "체스메가트론을 쓰러뜨렸다" : "왕이 쓰러졌다";
             string sub = g.NewBest ? $"{head}  ·  신기록!"
+                : BestRecord.Cleared ? $"{head}  ·  최고 기록 클리어 {BestRecord.FormatTime(BestRecord.Time)} (레벨 {BestRecord.Level})"
                 : $"{head}  ·  최고 기록 {BestRecord.FormatTime(BestRecord.Time)} (레벨 {BestRecord.Level})";
             float glow = g.NewBest ? 0.75f + 0.25f * Mathf.Sin(Time.unscaledTime * 6f) : 1f;
             Text(new Rect(0, H * 0.07f + 112 * scale, W, 36 * scale), sub, small, new Color(Gold.r, Gold.g, Gold.b, a * glow));
@@ -719,23 +1949,23 @@ namespace KingLastPiece
             var p = g.Player;
             DrawTable(new Rect((W - 640 * scale) / 2f, H * 0.07f + 168 * scale, 640 * scale, 0f), new[]
             {
-                ("생존 시간", $"{BestRecord.FormatTime(survived)}  /  30:00"),
+                ("생존 시간", $"{BestRecord.FormatTime(survived)}  /  {BestRecord.FormatTime(MusouDirector.Duration)}"),
                 ("레벨", $"{(d != null ? d.Level : 1)}"),
                 ("입힌 피해", $"{Mathf.RoundToInt(r.damageDealt):N0}   (최대 한 방 {Mathf.RoundToInt(r.biggestHit)})"),
                 ("받은 피해", $"{Mathf.RoundToInt(r.damageTaken):N0}"),
                 ("포획한 기물", $"{r.kills}   (다크 기물 {r.darkKills})"),
                 ("치명타", $"{r.crits}회"),
                 ("완벽한 회피  ·  로열 스로", $"{p.JustDodgeCount}회  ·  {p.ThrowCount}회"),
-                ("사용한 회복약", $"{r.flasksUsed}개"),
+                ("획득 코인", $"+{g.CoinsEarned:N0}   (보유 {MetaProgress.Coins:N0})"),
                 ("획득한 아이템", $"{r.upgrades}개"),
             }, 260 * scale);
 
-            DrawSubmit(g, H * 0.07f + 168 * scale + 9 * 40 * scale + 44 * scale, a);
+            DrawSubmit(g, H * 0.07f + (168 + 9 * 40 + 84) * scale, a);
         }
 
         /// <summary>
         /// Nickname for the online ranking, then confirm → the run is sent to its mode's ranking and the title comes back
-        /// (the 무쌍 results, the normal mode's victory).
+        /// (the 무쌍 results, the normal mode's victory or unfinished challenge).
         /// </summary>
         void DrawSubmit(GameManager g, float fy, float a)
         {
@@ -746,12 +1976,12 @@ namespace KingLastPiece
             var nameLabel = new GUIStyle(label) { fontSize = Mathf.RoundToInt(20 * scale), alignment = TextAnchor.MiddleRight };
             var field = new Rect(W / 2f - 120 * scale, fy, 300 * scale, 46 * scale);
             Text(new Rect(field.x - 190 * scale, fy, 176 * scale, 46 * scale), "닉네임", nameLabel, Gold);
-            Fill(new Rect(field.x - 2 * scale, field.y - 2 * scale, field.width + 4 * scale, field.height + 4 * scale), new Color(Gold.r, Gold.g, Gold.b, 0.7f * a));
-            Fill(field, new Color(0.04f, 0.035f, 0.04f, 0.95f * a));
+            Skin(new Rect(field.x - 2 * scale, field.y - 2 * scale, field.width + 4 * scale, field.height + 4 * scale),
+                skinButtonIdle, new Color(0.04f, 0.035f, 0.04f, 0.95f), a);
             fieldStyle ??= new GUIStyle(GUI.skin.textField) { font = small.font, alignment = TextAnchor.MiddleLeft };
             fieldStyle.fontSize = Mathf.RoundToInt(22 * scale);
             fieldStyle.normal.textColor = fieldStyle.focused.textColor = fieldStyle.hover.textColor = new Color(1f, 0.96f, 0.88f);
-            fieldStyle.normal.background = fieldStyle.focused.background = fieldStyle.hover.background = Texture2D.blackTexture;
+            fieldStyle.normal.background = fieldStyle.focused.background = fieldStyle.hover.background = null;
             fieldStyle.padding = new RectOffset(Mathf.RoundToInt(12 * scale), 0, 0, 0);
             Input.imeCompositionMode = IMECompositionMode.On;   // Korean names
             // Enter inside the field confirms too.
@@ -769,10 +1999,7 @@ namespace KingLastPiece
                 g.SubmitRun(nickname);
                 if (e.type != EventType.Repaint) e.Use();
             }
-            float pulse = 0.75f + 0.25f * Mathf.Sin(Time.unscaledTime * 5f);
-            Fill(new Rect(b.x - 3 * scale, b.y - 3 * scale, b.width + 6 * scale, b.height + 6 * scale),
-                new Color(Gold.r, Gold.g, Gold.b, (ready ? pulse : 0.3f) * a));
-            Fill(b, new Color(0.22f, 0.16f, 0.07f, a));
+            Skin(b, ready ? skinButtonActive : skinButtonIdle, new Color(0.22f, 0.16f, 0.07f), a);
             Text(b, g.Submitting ? "기록 전송 중…" : "확인", new GUIStyle(mid) { fontSize = Mathf.RoundToInt(26 * scale) },
                 new Color(1f, 0.95f, 0.85f, (ready || g.Submitting ? 1f : 0.4f) * a));
             Text(new Rect(0, b.yMax + 10 * scale, W, 26 * scale), "닉네임을 입력하고 확인  —  온라인 순위에 기록하고 타이틀로",
@@ -781,17 +2008,17 @@ namespace KingLastPiece
 
         /// <summary>
         /// Title side panel: the selected mode's online top 10 and this player's own rank (UGS Leaderboards) — 무쌍 by the
-        /// time survived and the level, the normal mode by deaths and clear time.
+        /// time survived and the level; normal clears by deaths and time, challenges by round and captures.
         /// </summary>
         void DrawOnlineRanking(OnlineBoard board, bool musou, Rect area, float fade)
         {
             if (board.State == OnlineBoard.Status.Idle) board.Refresh();
-            string Score(OnlineBoard.Entry en) => musou ? $"{BestRecord.FormatTime(en.time)}  포획 {(en.value >= 0 ? en.value.ToString() : "-")}" : $"사망 {en.value}  {BestRecord.FormatTime(en.time)}";
+            string Score(OnlineBoard.Entry en) => musou ? $"{BestRecord.FormatTime(en.time)}  포획 {(en.value >= 0 ? en.value.ToString() : "-")}"
+                : en.challenge ? $"{en.round}라운드 도달 · 포획 {en.kills}" : $"사망 {en.value}  {BestRecord.FormatTime(en.time)}";
             float line = 30 * scale;
-            int rows = Mathf.Max(1, board.Top.Count);
+            int rows = Mathf.Max(6, board.Top.Count);
             var r = new Rect(area.x, area.y, area.width, 58 * scale + rows * line + 54 * scale);
-            Fill(r, new Color(0f, 0f, 0f, 0.55f * fade));
-            Fill(new Rect(r.x, r.y, r.width, 2 * scale), new Color(Gold.r, Gold.g, Gold.b, 0.7f * fade));
+            Skin(r, skinLeaderboardPanel, new Color(0f, 0f, 0f, 0.55f), fade);
             Text(new Rect(r.x, r.y + 10 * scale, r.width, 36 * scale), musou ? "무쌍 모드  온라인 순위" : "일반 모드  온라인 순위",
                 new GUIStyle(label) { alignment = TextAnchor.MiddleCenter, fontSize = Mathf.RoundToInt(20 * scale) }, new Color(Gold.r, Gold.g, Gold.b, fade));
             var row = new GUIStyle(small) { fontSize = Mathf.RoundToInt(17 * scale), alignment = TextAnchor.MiddleLeft };
@@ -829,30 +2056,57 @@ namespace KingLastPiece
             Text(new Rect(r.x, my, r.width, 32 * scale), mine, new GUIStyle(row) { alignment = TextAnchor.MiddleCenter }, new Color(1f, 0.9f, 0.6f, fade));
         }
 
+        Vector2 deathMouse;
+
         void DrawDeath(GameManager g)
         {
             if (g.IsEndless) { DrawResults(g); return; }
             float a = Mathf.Clamp01((g.StateTime - 0.6f) / 1.0f);
-            float bandH = 200 * scale;
-            Fill(new Rect(0, (Screen.height - bandH) / 2f, Screen.width, bandH), new Color(0, 0, 0, 0.75f * a));
-            Text(new Rect(0, (Screen.height - bandH) / 2f, Screen.width, bandH * 0.75f), "체크메이트", big,
+            float bandH = g.CurrentMode == GameManager.Mode.Game ? 320 * scale : 200 * scale;
+            Skin(new Rect((Screen.width - 720 * scale) / 2f, (Screen.height - bandH) / 2f, 720 * scale, bandH),
+                skinFramePanel, new Color(0, 0, 0, 0.75f), a);
+            Text(new Rect(0, (Screen.height - bandH) / 2f, Screen.width, 150 * scale), "체크메이트", big,
                 new Color(0.75f, 0.06f, 0.04f, a));
-            if (g.StateTime > 1.8f)
-                Text(new Rect(0, Screen.height / 2f + 50 * scale, Screen.width, 40 * scale),
-                    "ENTER / START 를 눌러 다시 일어서기", small, new Color(0.85f, 0.8f, 0.75f, a));
+            if (g.CurrentMode != GameManager.Mode.Game || g.StateTime <= 1.8f) return;
+            var e = Event.current;
+            bool moved = deathMouse != e.mousePosition;
+            deathMouse = e.mousePosition;
+            for (int i = 0; i < 2; i++)
+            {
+                var b = new Rect(Screen.width / 2f + (i == 0 ? -300 : 20) * scale,
+                    Screen.height / 2f + 20 * scale, 280 * scale, 58 * scale);
+                bool hover = b.Contains(e.mousePosition);
+                if (hover && moved && g.DeathFocus != i) { g.DeathFocus = i; Sfx.Play("UI_Hover"); }
+                if (hover && e.type == EventType.MouseDown && e.button == 0)
+                {
+                    e.Use();
+                    g.PressDeathButton(i);
+                    return;
+                }
+                bool hot = g.DeathFocus == i;
+                Skin(b, hot ? skinButtonActive : skinButtonIdle,
+                    hot ? new Color(0.24f, 0.18f, 0.08f, 0.95f) : new Color(0.06f, 0.055f, 0.06f, 0.95f), a);
+                Text(b, i == 0 ? "재도전" : "메인 메뉴로", mid, new Color(1f, 0.95f, 0.85f, a));
+            }
+            Text(new Rect(0, Screen.height / 2f + 90 * scale, Screen.width, 30 * scale),
+                "방향키  선택     Enter / A  확인", small, new Color(0.85f, 0.8f, 0.75f, a));
         }
 
         /// <summary>
-        /// The normal mode won: "승리!", the clear (time, deaths, damage, captures…), the best clear on this machine, and the
-        /// nickname to put the clear on the normal mode's online ranking (fewest deaths, then fastest).
+        /// Normal victory or unfinished challenge: the run's stats and the shared nickname/submit controls.
+        /// Challenges may also leave without submitting; local NormalRecord remains clear-only.
         /// </summary>
         void DrawVictory(GameManager g)
         {
+            bool challenge = g.State == GameManager.GameState.RecordEntry;
             float a = Mathf.Clamp01((g.StateTime - 0.3f) / 0.8f);
             float W = Screen.width, H = Screen.height;
             Fill(new Rect(0, 0, W, H), new Color(0f, 0f, 0f, 0.66f * a));
-            Text(new Rect(0, H * 0.07f, W, 120 * scale), "승리!", big, new Color(Gold.r, Gold.g, Gold.b, a));
-            string sub = g.NewBest ? "흑색 군대를 무너뜨렸다  ·  신기록!"
+            Skin(new Rect((W - 720 * scale) / 2f, H * 0.035f, 720 * scale, (challenge ? 920 : 820) * scale),
+                skinTitlePanel, new Color(0f, 0f, 0f, 0.55f), a);
+            Text(new Rect(0, H * 0.07f, W, 120 * scale), challenge ? "기록 작성" : "승리!", big, new Color(Gold.r, Gold.g, Gold.b, a));
+            string sub = challenge ? "도전 기록  ·  다음에는 더 멀리"
+                : g.NewBest ? "흑색 군대를 무너뜨렸다  ·  신기록!"
                 : $"흑색 군대를 무너뜨렸다  ·  최고 기록 사망 {NormalRecord.Deaths}회 ({BestRecord.FormatTime(NormalRecord.Time)})";
             float glow = g.NewBest ? 0.75f + 0.25f * Mathf.Sin(Time.unscaledTime * 6f) : 1f;
             Text(new Rect(0, H * 0.07f + 112 * scale, W, 36 * scale), sub, small, new Color(Gold.r, Gold.g, Gold.b, a * glow));
@@ -860,30 +2114,45 @@ namespace KingLastPiece
 
             var r = g.Record;
             var p = g.Player;
-            DrawTable(new Rect((W - 640 * scale) / 2f, H * 0.07f + 168 * scale, 640 * scale, 0f), new[]
+            var rows = new System.Collections.Generic.List<(string, string)>(8);
+            if (challenge) rows.Add(("도달 라운드", $"{g.WaveIndex + 1} / {g.WaveCount}"));
+            rows.Add((challenge ? "플레이 시간" : "클리어 시간", BestRecord.FormatTime(g.RunTime)));
+            rows.Add(("사망", $"{g.Deaths}회"));
+            rows.Add(("입힌 피해", $"{Mathf.RoundToInt(r.damageDealt):N0}   (최대 한 방 {Mathf.RoundToInt(r.biggestHit)})"));
+            rows.Add(("받은 피해", $"{Mathf.RoundToInt(r.damageTaken):N0}"));
+            rows.Add(("포획한 기물", $"{r.kills}   (다크 기물 {r.darkKills})"));
+            rows.Add(("완벽한 회피  ·  로열 스로", $"{p.JustDodgeCount}회  ·  {p.ThrowCount}회"));
+            rows.Add(("사용한 회복약", $"{r.flasksUsed}개"));
+            DrawTable(new Rect((W - 640 * scale) / 2f, H * 0.07f + 168 * scale, 640 * scale, 0f), rows.ToArray(), 260 * scale);
+            float fy = H * 0.07f + (168 + rows.Count * 40 + 84) * scale;
+            DrawSubmit(g, fy, a);
+            if (!challenge) return;
+            var leave = new Rect((W - 380 * scale) / 2f, fy + 180 * scale, 380 * scale, 48 * scale);
+            var e = Event.current;
+            bool hot = leave.Contains(e.mousePosition);
+            if (!g.Submitting && e.type == EventType.MouseDown && e.button == 0 && hot)
             {
-                ("클리어 시간", BestRecord.FormatTime(g.RunTime)),
-                ("사망", $"{g.Deaths}회"),
-                ("입힌 피해", $"{Mathf.RoundToInt(r.damageDealt):N0}   (최대 한 방 {Mathf.RoundToInt(r.biggestHit)})"),
-                ("받은 피해", $"{Mathf.RoundToInt(r.damageTaken):N0}"),
-                ("포획한 기물", $"{r.kills}   (다크 기물 {r.darkKills})"),
-                ("완벽한 회피  ·  로열 스로", $"{p.JustDodgeCount}회  ·  {p.ThrowCount}회"),
-                ("사용한 회복약", $"{r.flasksUsed}개"),
-            }, 260 * scale);
-            DrawSubmit(g, H * 0.07f + 168 * scale + 7 * 40 * scale + 44 * scale, a);
+                e.Use();
+                g.BackToTitle();
+                return;
+            }
+            Skin(leave, hot && !g.Submitting ? skinButtonActive : skinButtonIdle, new Color(0.06f, 0.055f, 0.06f, 0.95f), a);
+            Text(leave, "기록하지 않고 나가기  ·  Esc / B", small, new Color(1f, 0.95f, 0.85f, (g.Submitting ? 0.4f : 1f) * a));
         }
 
-        // ---------------------------------------------------------------- pause (tabs: game / stats / controls)
+        // ---------------------------------------------------------------- pause (tabs: game / stats / controls / options)
 
         int pauseTab;
-        /// <summary>Pause screen tab: 0 game, 1 stats, 2 controls.</summary>
+        /// <summary>Pause screen tab: 0 game, 1 stats, 2 controls, 3 options.</summary>
         public int PauseTab { get => pauseTab; set => pauseTab = value; }
         Vector2 lastMouse;
-        static readonly string[] PauseTabs = { "게임", "능력치", "조작법" };
+        static readonly string[] PauseTabs = { "게임", "능력치", "조작법", "옵션" };
 
         void DrawPause(GameManager g)
         {
             Fill(new Rect(0, 0, Screen.width, Screen.height), new Color(0, 0, 0, 0.62f));
+            Skin(new Rect((Screen.width - 850 * scale) / 2f, Screen.height * 0.025f, 850 * scale, 800 * scale),
+                skinFramePanel, new Color(0.025f, 0.03f, 0.04f, 0.94f));
 
             // Tab bar: click, ←/→ (A/D) or the pad's shoulders (keys handled in Update).
             float tw = 190 * scale, th = 46 * scale, tx = (Screen.width - tw * PauseTabs.Length) / 2f, ty = Screen.height * 0.13f;
@@ -893,16 +2162,18 @@ namespace KingLastPiece
                 var r = new Rect(tx + i * tw, ty, tw - 8 * scale, th);
                 if (Event.current.type == EventType.MouseDown && r.Contains(Event.current.mousePosition)) { pauseTab = i; Event.current.Use(); }
                 bool on = i == pauseTab;
-                Fill(r, on ? new Color(Gold.r, Gold.g, Gold.b, 0.9f) : new Color(1f, 1f, 1f, 0.08f));
-                Text(r, PauseTabs[i], small, on ? new Color(0.08f, 0.06f, 0.05f) : new Color(0.85f, 0.82f, 0.75f));
+                Skin(r, on ? skinButtonActive : skinButtonIdle, on ? Gold : new Color(0.1f, 0.1f, 0.12f, 0.9f));
+                Text(r, PauseTabs[i], small, on ? new Color(1f, 0.94f, 0.82f) : new Color(0.85f, 0.82f, 0.75f));
             }
-            Text(new Rect(0, ty + th + 6 * scale, Screen.width, 26 * scale), "← / →  탭 전환      Esc / Start  계속하기",
+            Text(new Rect(0, ty + th + 6 * scale, Screen.width, 26 * scale),
+                pauseTab == OptionsTab ? "↑ ↓  항목      ← →  조정 (맨 위에서 ↑  탭 전환)      Esc / Start  계속하기" : "← / →  탭 전환      Esc / Start  계속하기",
                 new GUIStyle(small) { fontSize = Mathf.RoundToInt(15 * scale) }, new Color(1f, 1f, 1f, 0.45f));
 
             var area = new Rect((Screen.width - 760 * scale) / 2f, ty + th + 50 * scale, 760 * scale, 0f);
             if (pauseTab == 0) DrawPauseGame(g, area);
             else if (pauseTab == 1) DrawStats(g.Player, area);
-            else DrawControls(area);
+            else if (pauseTab == 2) DrawControls(area);
+            else DrawOptions(area);
         }
 
         void DrawPauseGame(GameManager g, Rect area)
@@ -911,23 +2182,84 @@ namespace KingLastPiece
                 : g.UsesRounds ? $"{g.WaveIndex + 1} / {g.WaveCount} 라운드" : "연습장";
             Text(new Rect(0, area.y + 60 * scale, Screen.width, 40 * scale), where, small, new Color(Gold.r, Gold.g, Gold.b));
             int m = Mathf.FloorToInt(g.RunTime / 60f), s = Mathf.FloorToInt(g.RunTime % 60f);
-            if (g.UsesRounds)
-                Text(new Rect(0, area.y + 104 * scale, Screen.width, 36 * scale), $"진행 시간 {m:00}:{s:00}     사망 {g.Deaths}회", small,
-                    new Color(0.85f, 0.82f, 0.75f));
-            Text(new Rect(0, area.y + 190 * scale, Screen.width, 36 * scale), "능력치와 조작법은 위의 탭에서 볼 수 있습니다", small,
-                new Color(1f, 1f, 1f, 0.5f));
-            if (!g.UsesRounds) return;
+            float buttonY = area.y + 260 * scale;
+            if (g.IsEndless)
+            {
+                // 무쌍: the items held as icons (hover one for what it does).
+                float bottom = DrawHeldItems(g.Player, new Rect(area.x, area.y + 112 * scale, area.width, 0f));
+                buttonY = Mathf.Max(buttonY, bottom + 28 * scale);
+            }
+            else
+            {
+                if (g.UsesRounds)
+                    Text(new Rect(0, area.y + 104 * scale, Screen.width, 36 * scale), $"진행 시간 {m:00}:{s:00}     사망 {g.Deaths}회", small,
+                        new Color(0.85f, 0.82f, 0.75f));
+                Text(new Rect(0, area.y + 190 * scale, Screen.width, 36 * scale), "능력치와 조작법은 위의 탭에서 볼 수 있습니다", small,
+                    new Color(1f, 1f, 1f, 0.5f));
+            }
+            if (!g.UsesRounds && !g.IsTutorial) return;
 
             // Back to the main menu (the run is abandoned, nothing recorded).
             var e = Event.current;
-            var b = new Rect((Screen.width - 280 * scale) / 2f, area.y + 260 * scale, 280 * scale, 56 * scale);
+            var b = new Rect((Screen.width - 280 * scale) / 2f, buttonY, 280 * scale, 56 * scale);
             bool hot = b.Contains(e.mousePosition);
             if (e.type == EventType.MouseDown && hot) { g.QuitToTitle(); e.Use(); return; }
-            Fill(new Rect(b.x - 2 * scale, b.y - 2 * scale, b.width + 4 * scale, b.height + 4 * scale), new Color(Gold.r, Gold.g, Gold.b, hot ? 0.9f : 0.5f));
-            Fill(b, hot ? new Color(0.24f, 0.18f, 0.08f, 0.95f) : new Color(0.06f, 0.055f, 0.06f, 0.95f));
-            Text(b, "메인 메뉴로", new GUIStyle(mid) { fontSize = Mathf.RoundToInt(24 * scale) }, new Color(1f, 0.95f, 0.85f));
+            Skin(b, hot ? skinButtonActive : skinButtonIdle,
+                hot ? new Color(0.24f, 0.18f, 0.08f, 0.95f) : new Color(0.06f, 0.055f, 0.06f, 0.95f));
+            Text(b, g.IsTutorial ? "튜토리얼 나가기" : "메인 메뉴로", new GUIStyle(mid) { fontSize = Mathf.RoundToInt(24 * scale) }, new Color(1f, 0.95f, 0.85f));
             Text(new Rect(0, b.yMax + 8 * scale, Screen.width, 26 * scale), g.IsEndless ? "진행 중인 기록은 저장되지 않습니다   ·   M 키" : "M 키",
                 new GUIStyle(small) { fontSize = Mathf.RoundToInt(15 * scale) }, new Color(1f, 1f, 1f, 0.45f));
+        }
+
+        /// <summary>
+        /// 무쌍 pause ▸ 게임: the items held as icons on grade-coloured plates, oldest first; hovering one shows its name,
+        /// grade, kind and what it does. Returns the bottom of what was drawn.
+        /// </summary>
+        float DrawHeldItems(PlayerController p, Rect area)
+        {
+            int n = p.Items.Count;
+            Text(new Rect(area.x, area.y, area.width, 30 * scale), n == 0 ? "보유 아이템 없음" : $"보유 아이템  {n}개",
+                Sized(ref styleHeldHead, label, 20, TextAnchor.MiddleCenter), Gold);
+            float y0 = area.y + 40 * scale;
+            if (n == 0)
+            {
+                Text(new Rect(area.x, y0, area.width, 30 * scale), "레벨이 오를 때마다 아이템 카드에서 하나를 고릅니다", small, new Color(1f, 1f, 1f, 0.5f));
+                return y0 + 30 * scale;
+            }
+            float icon = 58 * scale, gap = 10 * scale;
+            int cols = Mathf.Max(1, Mathf.FloorToInt((area.width + gap) / (icon + gap)));
+            int rows = (n + cols - 1) / cols;
+            Vector2 mouse = DebugMouse ?? Event.current.mousePosition;
+            Item hover = null;
+            for (int i = 0; i < n; i++)
+            {
+                var it = p.Items[i];
+                int row = i / cols, inRow = Mathf.Min(cols, n - row * cols);
+                float rowX = area.center.x - (inRow * icon + (inRow - 1) * gap) / 2f;
+                var plate = new Rect(rowX + (i % cols) * (icon + gap), y0 + row * (icon + gap), icon, icon);
+                Color gc = GradeColor(it.grade);
+                bool hot = plate.Contains(mouse);
+                if (hot) hover = it;
+                float edge = (hot ? 3f : 2f) * scale;
+                Fill(new Rect(plate.x - edge, plate.y - edge, plate.width + 2 * edge, plate.height + 2 * edge), hot ? Color.Lerp(gc, Color.white, 0.4f) : gc);
+                Fill(plate, new Color(0.02f, 0.02f, 0.025f));
+                if (it.Icon != null) GUI.DrawTexture(plate, it.Icon, ScaleMode.ScaleToFit);
+                else Diamond(plate.center, 12f * scale, gc);
+            }
+            if (hover != null) DrawTooltip(ItemSummary(hover), mouse);
+            return y0 + rows * (icon + gap) - gap;
+        }
+
+        /// <summary>A held item in a few lines: name, grade · kind, then what it does (or its stat changes).</summary>
+        static string ItemSummary(Item it)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append(it.name).Append('\n').Append(it.GradeName).Append("  ·  ").Append(KindName(it.kind));
+            if (it.IsSpecial && !string.IsNullOrEmpty(it.desc)) sb.Append('\n').Append(it.desc);
+            foreach (var fx in it.effects)
+                sb.Append('\n').Append(Upgrades.Def(fx.kind).title).Append(' ').Append(fx.amount >= 0f ? "+" : "−")
+                    .Append(Upgrades.Format(fx.kind, Mathf.Abs(fx.amount)));
+            return sb.ToString();
         }
 
         /// <summary>A gold-ruled panel of name/value rows.</summary>
@@ -943,15 +2275,14 @@ namespace KingLastPiece
         /// </summary>
         void DrawTable(Rect area, (string name, string value, string desc)[] rows, float nameWidth)
         {
-            float line = (rows.Length > 12 ? 35 : 40) * scale;
-            var r = new Rect(area.x, area.y, area.width, rows.Length * line + 28 * scale);
-            Fill(r, new Color(0f, 0f, 0f, 0.55f));
-            Fill(new Rect(r.x, r.y, r.width, 2 * scale), new Color(Gold.r, Gold.g, Gold.b, 0.7f));
+            float line = (rows.Length > 14 ? 32 : rows.Length > 12 ? 35 : 40) * scale;
+            var r = new Rect(area.x, area.y, area.width, rows.Length * line + 60 * scale);
+            Skin(r, skinFramePanel, new Color(0f, 0f, 0f, 0.55f));
             var name = new GUIStyle(label) { fontSize = Mathf.RoundToInt(20 * scale) };
             var value = new GUIStyle(small) { fontSize = Mathf.RoundToInt(20 * scale), alignment = TextAnchor.MiddleRight };
             Vector2 mouse = DebugMouse ?? Event.current.mousePosition;
             string hover = null;
-            float y = r.y + 14 * scale;
+            float y = r.y + 30 * scale;
             for (int i = 0; i < rows.Length; i++)
             {
                 var row = new Rect(r.x + 8 * scale, y, r.width - 16 * scale, line);
@@ -962,8 +2293,7 @@ namespace KingLastPiece
                 Text(new Rect(r.x + 24 * scale, y, r.width - 48 * scale, line), rows[i].value, value, new Color(0.93f, 0.9f, 0.83f));
                 y += line;
             }
-            if (hover == ItemsTooltip) DrawItemTooltip(tooltipPlayer, mouse);
-            else if (hover != null) DrawTooltip(hover, mouse);
+            if (hover != null) DrawTooltip(hover, mouse);
         }
 
         /// <summary>Lab: stands in for the mouse position over the stats rows (null: the real mouse).</summary>
@@ -985,69 +2315,67 @@ namespace KingLastPiece
 
         static string D(UpgradeKind k) => Upgrades.Def(k).desc;
 
-        /// <summary>A row description that asks for the owned items as icons instead of text.</summary>
-        const string ItemsTooltip = "\u0001items";
-        PlayerController tooltipPlayer;
-
-        /// <summary>The King's stats (pause ▸ 능력치); hover a row for what it does, the last row for the items held.</summary>
+        /// <summary>
+        /// The King's stats (pause ▸ 능력치); hover a row for what it does. 무쌍 lists the fourteen stats of the design doc
+        /// (§1.1) in its order, with the values in use this frame (<see cref="PlayerController.EffectiveStats"/>: the held
+        /// effects' bonuses included), then the E skill; the normal mode keeps its own rows (stamina and flasks).
+        /// </summary>
         void DrawStats(PlayerController p, Rect area)
         {
-            var s = p.Stats;
+            bool musou = !p.UsesStamina && !p.UsesFlasks;
+            var s = musou ? p.EffectiveStats : p.Stats;
             float dmgCut = 1f - s.DamageTaken(100f) / 100f;
-            tooltipPlayer = p;
-            DrawTable(area, new (string, string, string)[]
+            string defense = $"{Mathf.RoundToInt(s.defense)}   (받는 피해 {(dmgCut >= 0f ? "−" : "+")}{Mathf.RoundToInt(Mathf.Abs(dmgCut) * 100f)}%)";
+            string damage = $"{(s.damage >= 0f ? "+" : "−")}{Mathf.RoundToInt(Mathf.Abs(s.damage) * 100f)}%   (최종 피해 ×{s.DamageMultiplier:0.00})";
+            List<(string, string, string)> rows;
+            if (musou)
             {
-                ("공격력", $"{Mathf.RoundToInt(s.attackPower * 100f)}%", D(UpgradeKind.AttackPower)),
-                ("데미지", $"{(s.damage >= 0f ? "+" : "−")}{Mathf.RoundToInt(Mathf.Abs(s.damage) * 100f)}%   (최종 피해 ×{s.DamageMultiplier:0.00})", D(UpgradeKind.Damage)),
-                ("공격 속도", $"{Mathf.RoundToInt(s.attackSpeed * 100f)}%", D(UpgradeKind.AttackSpeed)),
-                ("공격 범위", $"{Mathf.RoundToInt(s.attackRange * 100f)}%", D(UpgradeKind.AttackRange)),
-                ("치명타", $"확률 {Mathf.RoundToInt(s.critChance * 100f)}%   ·   피해 {Mathf.RoundToInt(s.critDamage * 100f)}%",
-                    D(UpgradeKind.CritChance) + "\n" + D(UpgradeKind.CritDamage)),
-                ("최대 체력", $"{Mathf.RoundToInt(p.MaxHealth)}", D(UpgradeKind.MaxHealth)),
-                ("방어력", $"{Mathf.RoundToInt(s.defense)}   (받는 피해 {(dmgCut >= 0f ? "−" : "+")}{Mathf.RoundToInt(Mathf.Abs(dmgCut) * 100f)}%)", D(UpgradeKind.Defense)),
-                ("회복약", $"{p.Flasks} / {p.MaxFlasks}개   ·   회복량 {Mathf.RoundToInt(s.healAmount)}", D(UpgradeKind.Flask) + "\n" + D(UpgradeKind.HealAmount)),
-                ("흡혈", $"처치마다 {Mathf.RoundToInt(s.lifeSteal)} 회복", D(UpgradeKind.LifeSteal)),
-                ("기력", $"최대 {Mathf.RoundToInt(p.MaxStamina)}   ·   회복 속도 {Mathf.RoundToInt(s.staminaRegen * 100f)}%",
-                    D(UpgradeKind.MaxStamina) + "\n" + D(UpgradeKind.StaminaRegen)),
-                ("공격당 기력 소모", $"일반공격 {p.LightAttackCost:0.#}   ·   강공격 {p.HeavyAttackCost:0.#}   (−{Mathf.RoundToInt(s.attackCostCut * 100f)}%)",
-                    D(UpgradeKind.AttackCost)),
-                ("이동 속도", $"{Mathf.RoundToInt(s.moveSpeed * 100f)}%", D(UpgradeKind.MoveSpeed)),
-                ("회피", $"{p.MaxDodges}회   ·   1회 충전 {p.DodgeRechargeTime:0.00}초", D(UpgradeKind.MaxDodges) + "\n" + D(UpgradeKind.DodgeRecharge)),
-                ("보유 아이템", p.Items.Count == 0 ? "없음" : $"{p.Items.Count}개   (마우스를 올려 보기)", ItemsTooltip),
-            }, area.width * 0.36f);
-        }
-
-        /// <summary>
-        /// The items held, as icons on grade-coloured plates with their names, oldest first (pause ▸ 능력치 ▸ 보유 아이템).
-        /// </summary>
-        void DrawItemTooltip(PlayerController p, Vector2 at)
-        {
-            if (p == null || p.Items.Count == 0)
-            {
-                DrawTooltip("라운드를 마칠 때마다 아이템 3개 중 하나를 고릅니다.", at);
-                return;
+                float crit = CritChanceDisplay != null ? CritChanceDisplay(p) : s.critChance;
+                string eSkill = HeldESkillName(p);
+                string eDesc = null;
+                foreach (var it in p.Items) if (it.kind == ItemKind.ESkill) eDesc = it.desc;
+                rows = new List<(string, string, string)>
+                {
+                    ("공격력", $"{Mathf.RoundToInt(s.attackPower * 100f)}%", D(UpgradeKind.AttackPower)),
+                    ("데미지", damage, D(UpgradeKind.Damage)),
+                    ("공격 속도", $"{Mathf.RoundToInt(s.attackSpeed * 100f)}%", D(UpgradeKind.AttackSpeed)),
+                    ("공격 범위", $"{Mathf.RoundToInt(s.attackRange * 100f)}%", D(UpgradeKind.AttackRange)),
+                    ("치명 확률", $"{Mathf.RoundToInt(crit * 100f)}%", D(UpgradeKind.CritChance)),
+                    ("치명 피해", $"{Mathf.RoundToInt(s.critDamage * 100f)}%", D(UpgradeKind.CritDamage)),
+                    ("최대 체력", $"{Mathf.RoundToInt(p.MaxHealth)}", D(UpgradeKind.MaxHealth)),
+                    ("방어력", defense, D(UpgradeKind.Defense)),
+                    ("체력 재생", $"초당 {Upgrades.Format(UpgradeKind.HealthRegen, s.healthRegen)}", D(UpgradeKind.HealthRegen)),
+                    ("흡혈", $"처치마다 {Upgrades.Format(UpgradeKind.LifeSteal, s.lifeSteal)} 회복", D(UpgradeKind.LifeSteal)),
+                    ("이동 속도", $"{Mathf.RoundToInt(s.moveSpeed * 100f)}%", D(UpgradeKind.MoveSpeed)),
+                    ("회피 횟수", $"{p.MaxDodges}회", D(UpgradeKind.MaxDodges)),
+                    ("회피 충전 속도", $"{Mathf.RoundToInt(s.dodgeRecharge * 100f)}%   (1회 {p.DodgeRechargeTime:0.00}초)", D(UpgradeKind.DodgeRecharge)),
+                    ("경험치 획득량", Upgrades.Format(UpgradeKind.XpGain, s.xpGain), D(UpgradeKind.XpGain)),
+                    ("E 스킬", eSkill ?? "없음", eDesc ?? "E 스킬 아이템을 얻으면 E 키(패드 Y)로 씁니다. 한 번에 하나만 가질 수 있습니다."),
+                };
             }
-            int n = p.Items.Count, cols = Mathf.Min(6, n), rows = (n + cols - 1) / cols;
-            float icon = 64 * scale, cell = 92 * scale, nameH = 22 * scale, pad = 12 * scale;
-            float w = cols * cell + 2 * pad, h = rows * (icon + nameH + 8 * scale) + 2 * pad;
-            var box = new Rect(at.x + 18 * scale, at.y + 14 * scale, w, h);
-            if (box.xMax > Screen.width - 8) box.x = at.x - w - 18 * scale;
-            if (box.yMax > Screen.height - 8) box.y = Mathf.Max(8, Screen.height - 8 - h);
-            Fill(new Rect(box.x - 2 * scale, box.y - 2 * scale, box.width + 4 * scale, box.height + 4 * scale), new Color(Gold.r, Gold.g, Gold.b, 0.8f));
-            Fill(box, new Color(0.04f, 0.035f, 0.04f, 0.97f));
-            var nameStyle = new GUIStyle(small) { fontSize = Mathf.RoundToInt(13 * scale), alignment = TextAnchor.UpperCenter, clipping = TextClipping.Clip };
-            for (int i = 0; i < n; i++)
+            else
             {
-                var it = p.Items[i];
-                Color gc = GradeColor(it.grade);
-                float cx = box.x + pad + (i % cols) * cell + cell / 2f, cy = box.y + pad + (i / cols) * (icon + nameH + 8 * scale);
-                var plate = new Rect(cx - icon / 2f, cy, icon, icon);
-                Fill(new Rect(plate.x - 2 * scale, plate.y - 2 * scale, plate.width + 4 * scale, plate.height + 4 * scale), gc);
-                Fill(plate, new Color(0.02f, 0.02f, 0.025f));
-                if (it.Icon != null) GUI.DrawTexture(plate, it.Icon, ScaleMode.ScaleToFit);
-                else Diamond(plate.center, 12f * scale, gc);
-                Text(new Rect(cx - cell / 2f, plate.yMax + 3 * scale, cell, nameH), it.name, nameStyle, new Color(0.92f, 0.89f, 0.82f));
+                rows = new List<(string, string, string)>
+                {
+                    ("공격력", $"{Mathf.RoundToInt(s.attackPower * 100f)}%", D(UpgradeKind.AttackPower)),
+                    ("데미지", damage, D(UpgradeKind.Damage)),
+                    ("공격 속도", $"{Mathf.RoundToInt(s.attackSpeed * 100f)}%", D(UpgradeKind.AttackSpeed)),
+                    ("공격 범위", $"{Mathf.RoundToInt(s.attackRange * 100f)}%", D(UpgradeKind.AttackRange)),
+                    ("치명타", $"확률 {Mathf.RoundToInt(s.critChance * 100f)}%   ·   피해 {Mathf.RoundToInt(s.critDamage * 100f)}%",
+                        D(UpgradeKind.CritChance) + "\n" + D(UpgradeKind.CritDamage)),
+                    ("최대 체력", $"{Mathf.RoundToInt(p.MaxHealth)}", D(UpgradeKind.MaxHealth)),
+                    ("방어력", defense, D(UpgradeKind.Defense)),
+                    ("회복약", $"{p.Flasks} / {p.MaxFlasks}개   ·   회복량 {Mathf.RoundToInt(s.healAmount)}", D(UpgradeKind.Flask) + "\n" + D(UpgradeKind.HealAmount)),
+                    ("흡혈", $"처치마다 {Mathf.RoundToInt(s.lifeSteal)} 회복", D(UpgradeKind.LifeSteal)),
+                    ("기력", $"최대 {Mathf.RoundToInt(p.MaxStamina)}   ·   회복 속도 {Mathf.RoundToInt(s.staminaRegen * 100f)}%",
+                        D(UpgradeKind.MaxStamina) + "\n" + D(UpgradeKind.StaminaRegen)),
+                    ("공격당 기력 소모", $"일반공격 {p.LightAttackCost:0.#}   ·   강공격 차징 초당 {p.HeavyChargeDrain:0.#}   (−{Mathf.RoundToInt(s.attackCostCut * 100f)}%)",
+                        D(UpgradeKind.AttackCost)),
+                    ("이동 속도", $"{Mathf.RoundToInt(s.moveSpeed * 100f)}%", D(UpgradeKind.MoveSpeed)),
+                    ("회피", $"{p.MaxDodges}회   ·   1회 충전 {p.DodgeRechargeTime:0.00}초", D(UpgradeKind.MaxDodges) + "\n" + D(UpgradeKind.DodgeRecharge)),
+                };
             }
+            DrawTable(area, rows.ToArray(), area.width * 0.36f);
         }
 
         /// <summary>How to play (pause ▸ 조작법): keyboard and mouse, then the gamepad.</summary>
@@ -1059,10 +2387,10 @@ namespace KingLastPiece
                 ("카메라", "마우스          오른쪽 스틱"),
                 ("달리기", "Shift (누르고 있기)          L3"),
                 ("일반공격 · 콤보", "좌클릭 / J (누르고 있으면 연속)          R1"),
-                ("강공격 · 띄우기", "우클릭 / K          R2"),
+                ("강공격 · 돌진 베기", "우클릭 / K 누르고 모았다 떼기          R2"),
                 ("회피 (무적 구르기)", "Space          B"),
                 ("락온", "Q / Tab / 휠 클릭          R3"),
-                ("회복약", "R          X"),
+                GameManager.Instance != null && GameManager.Instance.IsEndless ? ("E 스킬", "E (누르고 있기 · 떼기)          Y") : ("회복약", "R          X"),
                 ("일시정지", "Esc          Start"),
             };
             DrawTable(area, rows, area.width * 0.36f);
@@ -1070,7 +2398,9 @@ namespace KingLastPiece
             var tip = new GUIStyle(small) { fontSize = Mathf.RoundToInt(18 * scale) };
             Text(new Rect(0, y, Screen.width, 30 * scale), "공격이 닿기 직전에 구르면  완벽한 회피  →  느려진 시간 속에서 좌클릭:  로열 스로 (퀸에게는 도약 반격)",
                 tip, new Color(0.6f, 0.9f, 1f, 0.9f));
-            Text(new Rect(0, y + 32 * scale, Screen.width, 30 * scale), "적의 경직 게이지가 다 차면 기절  —  강공격으로 띄워 공중 콤보",
+            Text(new Rect(0, y + 32 * scale, Screen.width, 30 * scale), Balance.TwoStageOn(GameManager.Instance != null ? GameManager.Instance.CurrentMode : GameManager.Mode.Game)
+                    ? "체간(금색 바)이 다 닳으면 취약  —  강공격이나 반격으로 파괴하면 기절, 공중 콤보"
+                    : "적의 경직 게이지가 다 차면 기절  —  강공격으로 띄워 공중 콤보",
                 tip, new Color(0.85f, 0.82f, 0.75f, 0.85f));
         }
 
@@ -1086,6 +2416,32 @@ namespace KingLastPiece
         };
 
         static readonly Color Gain = new Color(0.55f, 0.95f, 0.5f), Loss = new Color(1f, 0.42f, 0.36f);
+        GUIStyle styleCardBadge, styleCardDesc, styleCardSwap;
+
+        static string KindName(ItemKind k) => k switch
+        {
+            ItemKind.Keystone => "키스톤",
+            ItemKind.Effect => "효과",
+            ItemKind.ESkill => "E 스킬",
+            _ => "능력치",
+        };
+
+        /// <summary>Kind badge colours: keystone gold, effect amber, E skill cyan, stat items grey.</summary>
+        static Color KindColor(ItemKind k) => k switch
+        {
+            ItemKind.Keystone => new Color(1f, 0.82f, 0.35f),
+            ItemKind.Effect => new Color(0.98f, 0.62f, 0.3f),
+            ItemKind.ESkill => new Color(0.45f, 0.9f, 1f),
+            _ => new Color(0.72f, 0.7f, 0.66f),
+        };
+
+        /// <summary>The name of the E skill item the King holds (the one a new E skill card would replace), or null.</summary>
+        static string HeldESkillName(PlayerController p)
+        {
+            for (int i = p.Items.Count - 1; i >= 0; i--)
+                if (p.Items[i].kind == ItemKind.ESkill) return p.Items[i].name;
+            return null;
+        }
 
         /// <summary>
         /// Three item cards: click (or 1–3, or ←/→ and Enter) to choose one — another card switches, the same card again
@@ -1126,22 +2482,48 @@ namespace KingLastPiece
 
                 var item = g.Offers[i];
                 Color gc = GradeColor(item.grade);
-                // The frame wears the grade's colour (brighter when hovered, gold when chosen).
-                Fill(new Rect(r.x - 3 * scale, r.y - 3 * scale, r.width + 6 * scale, r.height + 6 * scale),
-                    picked ? new Color(Gold.r, Gold.g, Gold.b, a) : hot ? new Color(Mathf.Lerp(gc.r, 1f, 0.45f), Mathf.Lerp(gc.g, 1f, 0.45f), Mathf.Lerp(gc.b, 1f, 0.45f), a)
-                        : new Color(gc.r * 0.75f, gc.g * 0.75f, gc.b * 0.75f, a));
-                Fill(r, picked ? new Color(0.22f, 0.17f, 0.08f, 0.97f * a) : new Color(0.06f + gc.r * 0.05f, 0.055f + gc.g * 0.05f, 0.06f + gc.b * 0.05f, 0.97f * a));
-                // A solid grade-coloured band across the top, a soft glow under it fading into the card.
-                Fill(new Rect(r.x, r.y, r.width, 6 * scale), new Color(gc.r, gc.g, gc.b, a));
-                for (int k = 0; k < 4; k++)
-                    Fill(new Rect(r.x, r.y + (6 + k * 10) * scale, r.width, 10 * scale), new Color(gc.r, gc.g, gc.b, (0.16f - k * 0.04f) * a));
-                if (item.IsSpecial)
+                // Keep the grade accent and selection visible without painting over the frame artwork.
+                if (skinFramePanel != null)
                 {
-                    // Special items: a gold "특수" tag at the top left.
-                    var tag = new Rect(r.x + 10 * scale, r.y + 14 * scale, 52 * scale, 26 * scale);
-                    Fill(tag, new Color(Gold.r, Gold.g, Gold.b, a));
-                    Text(tag, "특수", new GUIStyle(info) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, fontSize = Mathf.RoundToInt(16 * scale) },
-                        new Color(0.1f, 0.07f, 0.03f, a));
+                    Skin(r, skinFramePanel, Color.clear, a);
+                    Fill(new Rect(r.x + 12 * scale, r.y + 28 * scale, r.width - 24 * scale, 3 * scale),
+                        picked ? new Color(Gold.r, Gold.g, Gold.b, a) : new Color(gc.r, gc.g, gc.b, a * (hot ? 0.9f : 0.55f)));
+                }
+                else
+                {
+                    Fill(new Rect(r.x - 3 * scale, r.y - 3 * scale, r.width + 6 * scale, r.height + 6 * scale),
+                        picked ? new Color(Gold.r, Gold.g, Gold.b, a) : hot ? new Color(Mathf.Lerp(gc.r, 1f, 0.45f), Mathf.Lerp(gc.g, 1f, 0.45f), Mathf.Lerp(gc.b, 1f, 0.45f), a)
+                            : new Color(gc.r * 0.75f, gc.g * 0.75f, gc.b * 0.75f, a));
+                    Fill(r, picked ? new Color(0.22f, 0.17f, 0.08f, 0.97f * a) : new Color(0.06f + gc.r * 0.05f, 0.055f + gc.g * 0.05f, 0.06f + gc.b * 0.05f, 0.97f * a));
+                    Fill(new Rect(r.x, r.y, r.width, 6 * scale), new Color(gc.r, gc.g, gc.b, a));
+                    for (int k = 0; k < 4; k++)
+                        Fill(new Rect(r.x, r.y + (6 + k * 10) * scale, r.width, 10 * scale), new Color(gc.r, gc.g, gc.b, (0.16f - k * 0.04f) * a));
+                }
+                bool keystone = item.kind == ItemKind.Keystone;
+                if (keystone)
+                {
+                    // Keystone (one per run): a pulsing gold double frame and a warm glow from the top.
+                    float kp = 0.6f + 0.4f * Mathf.Sin(Time.unscaledTime * 5f);
+                    float t = Mathf.Max(1.5f, 2.5f * scale);
+                    Frame(new Rect(r.x - 7 * scale, r.y - 7 * scale, r.width + 14 * scale, r.height + 14 * scale), t, new Color(1f, 0.82f, 0.35f, kp * a));
+                    Frame(new Rect(r.x - 2 * scale, r.y - 2 * scale, r.width + 4 * scale, r.height + 4 * scale), t, new Color(1f, 0.95f, 0.75f, (0.5f + 0.5f * kp) * a));
+                    for (int k = 0; k < 6; k++)
+                        Fill(new Rect(r.x, r.y + k * 14 * scale, r.width, 14 * scale), new Color(1f, 0.75f, 0.25f, (0.14f - k * 0.022f) * kp * a));
+                }
+                // Kind badge, top left: 키스톤 / 효과 / 능력치 / E 스킬 (+ 교체 when an E skill would replace the held one).
+                var badgeStyle = Sized(ref styleCardBadge, label, 15, TextAnchor.MiddleCenter);
+                string kindName = KindName(item.kind);
+                float bw = badgeStyle.CalcSize(new GUIContent(kindName)).x + 18 * scale;
+                var tag = new Rect(r.x + 10 * scale, r.y + 14 * scale, bw, 26 * scale);
+                Fill(tag, WithA(KindColor(item.kind), a));
+                Text(tag, kindName, badgeStyle, new Color(0.08f, 0.06f, 0.04f, a));
+                bool replaces = item.kind == ItemKind.ESkill && p.ESkill != null;
+                if (replaces)
+                {
+                    var swap = new Rect(tag.xMax + 6 * scale, tag.y, 54 * scale, tag.height);
+                    Fill(swap, new Color(0.05f, 0.05f, 0.06f, 0.95f * a));
+                    Frame(swap, Mathf.Max(1f, 1.5f * scale), WithA(KindColor(ItemKind.ESkill), a));
+                    Text(swap, "교체", badgeStyle, WithA(KindColor(ItemKind.ESkill), a));
                 }
 
                 Text(new Rect(r.x + 4 * scale, r.yMax - 34 * scale, 34 * scale, 30 * scale), (i + 1).ToString(), info, new Color(1f, 1f, 1f, 0.4f * a));
@@ -1167,15 +2549,27 @@ namespace KingLastPiece
                 // Stat steps: ▲ gains in green, ▼ drawbacks in red, with the value before → after.
                 float fy = plate.yMax + 58 * scale, lh = 27 * scale;
                 if (item.IsSpecial)
-                    Text(new Rect(r.x + 16 * scale, fy, r.width - 32 * scale, r.yMax - fy - 40 * scale), item.desc,
-                        new GUIStyle(small) { fontSize = Mathf.RoundToInt(17 * scale), wordWrap = true, alignment = TextAnchor.UpperCenter }, new Color(0.92f, 0.89f, 0.82f, a));
+                {
+                    var descStyle = Sized(ref styleCardDesc, small, 17, TextAnchor.UpperCenter);
+                    descStyle.wordWrap = true;
+                    float dw = r.width - 32 * scale;
+                    float dh = Mathf.Min(descStyle.CalcHeight(new GUIContent(item.desc ?? ""), dw), r.yMax - fy - 40 * scale);
+                    Text(new Rect(r.x + 16 * scale, fy, dw, dh), item.desc ?? "", descStyle, new Color(0.92f, 0.89f, 0.82f, a));
+                    fy += dh + 6 * scale;
+                }
                 foreach (var fx in item.effects)
                 {
-                    var c = fx.steps >= 0 ? Gain : Loss;
+                    var c = fx.IsGain ? Gain : Loss;
                     var row = new Rect(r.x + 16 * scale, fy, r.width - 32 * scale, lh);
                     Text(row, $"{Upgrades.Def(fx.kind).title}  {Upgrades.Arrows(fx)}", fxName, new Color(c.r, c.g, c.b, a));
                     Text(row, Upgrades.Preview(p.Stats, fx), fxValue, new Color(0.8f, 0.78f, 0.72f, a));
                     fy += lh;
+                }
+                if (replaces && !picked)
+                {
+                    string held = HeldESkillName(p);
+                    Text(new Rect(r.x + 8 * scale, r.yMax - 36 * scale, r.width - 16 * scale, 30 * scale), held != null ? $"교체: {held}" : "교체",
+                        Sized(ref styleCardSwap, small, 16, TextAnchor.MiddleCenter), WithA(KindColor(ItemKind.ESkill), a));
                 }
                 if (picked)
                     Text(new Rect(r.x, r.yMax - 36 * scale, r.width, 30 * scale), "선택됨",
@@ -1188,13 +2582,26 @@ namespace KingLastPiece
             if (mouseMoved && b.Contains(e.mousePosition)) g.OfferCursor = g.ConfirmSlot;
             if (e.type == EventType.MouseDown && b.Contains(e.mousePosition)) { g.ConfirmUpgrades(); e.Use(); }
             bool bHot = g.OfferCursor == g.ConfirmSlot;
-            float pulse = ready ? 0.75f + 0.25f * Mathf.Sin(Time.unscaledTime * 5f) : 1f;
-            Fill(new Rect(b.x - 3 * scale, b.y - 3 * scale, b.width + 6 * scale, b.height + 6 * scale),
-                ready ? new Color(Gold.r, Gold.g, Gold.b, a * pulse) : bHot ? new Color(0.6f, 0.58f, 0.52f, 0.8f * a) : new Color(0.4f, 0.38f, 0.34f, 0.6f * a));
-            Fill(b, ready ? (bHot ? new Color(0.36f, 0.27f, 0.1f, a) : new Color(0.24f, 0.18f, 0.07f, a)) : new Color(0.08f, 0.08f, 0.08f, 0.9f * a));
+            Skin(b, ready ? skinButtonActive : skinButtonIdle,
+                ready ? (bHot ? new Color(0.36f, 0.27f, 0.1f) : new Color(0.24f, 0.18f, 0.07f)) : new Color(0.08f, 0.08f, 0.08f),
+                a);
             Text(b, "확인", new GUIStyle(mid) { fontSize = Mathf.RoundToInt(28 * scale) },
                 ready ? new Color(1f, 0.95f, 0.85f, a) : new Color(1f, 1f, 1f, 0.3f * a));
-            Text(new Rect(0, b.yMax + 10 * scale, Screen.width, 26 * scale), $"클릭  ·  숫자 1–{n}  ·  ← → 와 Enter",
+            // Reroll button (킹 강화 ▸ 리롤): right of confirm, with the rerolls left this run.
+            if (g.ShowsReroll)
+            {
+                bool can = g.CanReroll;
+                var rb = new Rect(b.xMax + 24 * scale, b.y + 6 * scale, 200 * scale, b.height - 12 * scale);
+                if (mouseMoved && rb.Contains(e.mousePosition)) g.OfferCursor = g.RerollSlot;
+                if (e.type == EventType.MouseDown && rb.Contains(e.mousePosition)) { g.RerollUpgrades(); e.Use(); }
+                bool rHot = g.OfferCursor == g.RerollSlot;
+                Skin(rb, can && rHot ? skinButtonActive : skinButtonIdle,
+                    can ? (rHot ? new Color(0.36f, 0.27f, 0.1f) : new Color(0.16f, 0.13f, 0.08f)) : new Color(0.08f, 0.08f, 0.08f), a);
+                Text(rb, $"리롤  {g.RerollsLeft}/{MetaProgress.RerollsPerRun}", new GUIStyle(mid) { fontSize = Mathf.RoundToInt(22 * scale) },
+                    can ? new Color(1f, 0.95f, 0.85f, a) : new Color(1f, 1f, 1f, 0.3f * a));
+            }
+            Text(new Rect(0, b.yMax + 10 * scale, Screen.width, 26 * scale),
+                g.ShowsReroll ? $"클릭  ·  숫자 1–{n}  ·  ← → 와 Enter  ·  R / X 리롤" : $"클릭  ·  숫자 1–{n}  ·  ← → 와 Enter",
                 new GUIStyle(small) { fontSize = Mathf.RoundToInt(15 * scale) }, new Color(1f, 1f, 1f, 0.4f * a));
         }
 

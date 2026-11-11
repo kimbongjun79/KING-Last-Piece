@@ -5,8 +5,10 @@ namespace KingLastPiece
     /// <summary>
     /// Knight: bounds over to an L-square of the King in quick free leaps (straight at it, not square by square),
     /// then makes its real move — the leap onto the King's square, striking it and the four squares beside it.
-    /// Dark I: the landing strikes the whole block of nine squares (the diagonals too). Dark II: right after landing
-    /// it leaps again onto wherever the King has gone.
+    /// Dark: the landing strikes the whole block of nine squares (the diagonals too), and it has two separate patterns,
+    /// never chained into each other. Escape (every 15 s at most): struck again and again, it leaps away to an L-square
+    /// (deep violet flash) and straight back onto the King. Chase (every 12 s at most): when the King gets out of a
+    /// capture (rolling or walking, not by a perfect dodge), it leaps once more onto where he is, then stands still for 3 s.
     /// </summary>
     public class KnightEnemy : EnemyBase
     {
@@ -15,19 +17,24 @@ namespace KingLastPiece
         bool hopping;
         Vector3 hopFrom, hopTo;
         float hopT;
-        int leapsLeft;
+        bool returnLeap;
+        /// <summary>The current leap is a capture a miss can draw a chase from (the chase itself can't).</summary>
+        bool canChase, chasing;
+        /// <summary>The two Dark patterns come at most this often; after a chase the knight stands still a while.</summary>
+        const float EscapeCooldown = 15f, ChaseCooldown = 12f, RestAfterChase = 3f;
+        float escapeReadyAt, chaseReadyAt, restUntil;
 
         protected override void Configure()
         {
             DisplayName = "흑색 나이트";
-            SetHealth(265f);   // ~4 light-combo cycles
+            SetHealth(Balance.D.knight.health);
             SetRadius(0.5f);
             moveSpeed = 3f;
             hopTimer = Random.Range(0.1f, 0.4f);
         }
 
-        protected override StaggerProfile CreateStaggerProfile() =>
-            StaggerProfile.Create(maxGauge: 40f, vulnerableDuration: 2.5f, launchForce: 6.5f, flinchDuration: 0.35f);   // one heavy (42) breaks it
+        protected override StaggerProfile CreateStaggerProfile() => Balance.Profile(Balance.D.knight);
+        protected override float NormalModeKingRatio => Balance.D.knight.kingRatio;
 
         protected override void Think(float dt)
         {
@@ -45,14 +52,37 @@ namespace KingLastPiece
 
             UpdateSlot(BoardSlots.KnightSlots);
             FaceTowards(to, 400f);
+            // Spent after a chase: it stands still (a long opening).
+            if (Time.time < restUntil) return;
+
+            // Struck again and again: out of reach to an L-square away from him, then the capture from there — whatever
+            // its attack cooldown, but at most every EscapeCooldown seconds (blows taken meanwhile don't count).
+            if (HabitToAnswer == KingHabit.Pressing)
+            {
+                if (Time.time < escapeReadyAt) Read.Consume(KingHabit.Pressing);
+                else
+                {
+                    escapeReadyAt = Time.time + EscapeCooldown;
+                    Vector2Int away = EscapeSquare();
+                    returnLeap = true;
+                    canChase = chasing = false;
+                    BeginAdaptiveAttack(KingHabit.Pressing, new AttackPlan
+                    {
+                        kind = AtkKind.Leap, target = BoardSlots.Center(away), windup = 0.45f, active = 0.5f, recover = 0.15f,
+                        damage = 0f, poise = 0f, radius = 0.5f, squares = new[] { away },
+                    }, false);
+                    cooldown = Random.Range(3.4f, 4.6f);
+                    return;
+                }
+            }
 
             if (ReadyAtAttackSlot)
             {
                 if (CanAttackNow)
                 {
                     // The knight's capture: jump from the L-square onto the King's square.
-                    leapsLeft = EliteTier >= 2 ? 1 : 0;
-                    Leap(1.05f, leapsLeft > 0 ? 0.3f : 0.9f);
+                    returnLeap = false;
+                    Capture(1.05f, 0.9f);
                     cooldown = Random.Range(3.4f, 4.6f);
                 }
                 return;
@@ -76,6 +106,29 @@ namespace KingLastPiece
             Sfx.Play("KNIGHT_Hop", transform.position);
         }
 
+        /// <summary>The L-square (a knight's move from here) farthest from the King, for the leap away.</summary>
+        Vector2Int EscapeSquare()
+        {
+            Vector2Int here = MySquare, best = here;
+            int bestRing = -1;
+            foreach (var o in BoardSlots.KnightSlots)
+            {
+                var s = here + o;
+                if (!BoardSlots.OnBoard(s) || !BoardSlots.IsFreeFor(s, this)) continue;
+                int ring = BoardSlots.Chebyshev(s, KingSquare);
+                if (ring > bestRing) { bestRing = ring; best = s; }
+            }
+            return best;
+        }
+
+        /// <summary>The capture leap; a Dark knight chases a miss once, when its chase is ready.</summary>
+        void Capture(float windup, float recover)
+        {
+            Leap(windup, recover);
+            canChase = EliteTier >= 1 && Time.time >= chaseReadyAt;
+            chasing = false;
+        }
+
         /// <summary>Leap onto the King's square: a cross of squares, or (Dark) the block of nine.</summary>
         void Leap(float windup, float recover)
         {
@@ -84,17 +137,40 @@ namespace KingLastPiece
             BeginAttack(new AttackPlan
             {
                 kind = AtkKind.Leap, target = BoardSlots.Center(land), windup = windup, active = 0.55f, recover = recover,
-                damage = 20f, poise = 35f, radius = block ? 2.4f : 1.5f, squares = block ? BlockOf(land, 1) : CrossOf(land),
+                damage = 16f, poise = 35f, radius = block ? 2.4f : 1.5f, squares = block ? BlockOf(land, 1) : CrossOf(land),
             });
         }
 
+        // The capture missed him (rolled or walked out): the chase follows quickly after the landing.
+        protected override void OnAttackFinished()
+        {
+            if (ChaseNow) CutRecovery(0.3f);
+        }
+
+        bool ChaseNow => canChase && !chasing && !AttackLanded && !PerfectDodgedThisAttack;
+
         protected override bool ContinueCombo()
         {
-            if (leapsLeft <= 0) return false;
-            leapsLeft--;
-            Leap(0.62f, 1.0f);
-            cooldown = Mathf.Max(cooldown, Random.Range(3f, 4f));   // a breather after the double leap
-            return true;
+            if (returnLeap)
+            {
+                // The leap back after the escape: its own pattern, no chase after it; the answer's opening follows.
+                returnLeap = false;
+                canChase = chasing = false;
+                Leap(0.75f, 0.9f + AdaptRecover);
+                return true;
+            }
+            if (ChaseNow)
+            {
+                // Once more, onto where he is now.
+                canChase = false;
+                chasing = true;
+                chaseReadyAt = Time.time + ChaseCooldown;
+                Leap(0.55f, 1.1f);
+                return true;
+            }
+            if (chasing) restUntil = Time.time + RestAfterChase;
+            canChase = chasing = false;
+            return false;
         }
     }
 }

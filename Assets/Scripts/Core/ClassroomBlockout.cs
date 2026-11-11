@@ -77,12 +77,8 @@ namespace KingLastPiece
             TreesOutside(Group(room, "Trees Outside"));
             room.localRotation = Quaternion.Euler(0f, RoomYaw, 0f);
             Furniture(Group(root, "Furniture"), prop, dark);
-            var ambience = root.gameObject.AddComponent<ClassroomAmbience>();
-            // The URP main light enters from the windows and gives the chess pieces long sunset shadows.
-            var shadowLight = new GameObject("Sunset (window light)").AddComponent<Light>();
-            shadowLight.transform.SetParent(root, false);
-            shadowLight.type = LightType.Directional;
-            ambience.shadowLight = shadowLight;
+            root.gameObject.AddComponent<ClassroomAmbience>();
+            // Window and ceiling-panel light: baked Rectangle area lights, made by KING ▸ Setup ▸ Bake Classroom Area Lights.
             return root;
         }
 

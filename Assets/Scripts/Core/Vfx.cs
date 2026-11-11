@@ -12,6 +12,8 @@ namespace KingLastPiece
 
         /// <summary>The King's attack-effect color (white, slightly warm).</summary>
         public static readonly Color Accent = new Color(1f, 0.97f, 0.92f);
+        /// <summary>Every counter effect's colour: the perfect dodge's cool blue-white (the King's flash and the slow-motion tint).</summary>
+        public static readonly Color Counter = new Color(0.55f, 0.82f, 1f);
         public static readonly Color Ember = new Color(1f, 0.3f, 0.1f);
         public static readonly Color Ivory = new Color(0.92f, 0.89f, 0.8f);
         public static readonly Color Onyx = new Color(0.06f, 0.06f, 0.07f);
@@ -84,21 +86,22 @@ namespace KingLastPiece
         }
 
         /// <param name="mirror">Mirror across the facing's left/right axis: the arc sweeps the other way.</param>
-        /// <param name="lifeScale">Extend the lifetime of the visible slash particles without slowing their sweep.</param>
-        public static bool Slash(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color? tint = null, bool mirror = false, float lifeScale = 1f) =>
-            Slash(kind, pos, rot, scale, tint, null, mirror, 1f, false, lifeScale);
+        /// <param name="lifeScale">Scale visible slash particle lifetime without slowing the sweep.</param>
+        /// <param name="visualIntensity">Visual-only brightness/opacity multiplier; one preserves the prefab.</param>
+        public static bool Slash(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color? tint = null, bool mirror = false, float lifeScale = 1f, float visualIntensity = 1f) =>
+            Slash(kind, pos, rot, scale, tint, null, mirror, 1f, false, lifeScale, visualIntensity);
 
         /// <summary>A slash that rides along with <paramref name="follow"/> (its particles move with it).</summary>
-        public static bool SlashFollowing(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color? tint, Transform follow, bool mirror = false)
+        public static bool SlashFollowing(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color? tint, Transform follow, bool mirror = false, float visualIntensity = 1f)
         {
             followTarget = follow;
-            try { return Slash(kind, pos, rot, scale, tint, null, mirror); }
+            try { return Slash(kind, pos, rot, scale, tint, null, mirror, lifeScale: visualIntensity < 1f ? 0.75f : 1f, visualIntensity: visualIntensity); }
             finally { followTarget = null; }
         }
 
         /// <param name="keep">When set, only particle systems whose (lower-case) name passes keep emitting.</param>
         static bool Slash(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color? tint, System.Predicate<string> keep,
-                          bool mirror = false, float dustLife = 1f, bool burst = false, float lifeScale = 1f)
+                          bool mirror = false, float dustLife = 1f, bool burst = false, float lifeScale = 1f, float visualIntensity = 1f)
         {
             Vector3 facingRight = rot * Vector3.right;
             var lib = FxLibrary.Instance;
@@ -163,7 +166,7 @@ namespace KingLastPiece
                 // Burst layers (flare, sparks) sit ~1.4 up in the slash prefab; pull them onto the hit point itself.
                 if (burst) ps.transform.localPosition = Vector3.zero;
                 bool dust = n.Contains("dust") || n.Contains("smoke");
-                if (!dust && lifeScale > 1f) main.startLifetimeMultiplier *= lifeScale;
+                if (!dust && (lifeScale > 1f || visualIntensity < 1f)) main.startLifetimeMultiplier *= lifeScale;
                 if (dust)
                 {
                     Recolor(ps, DustColor, dustLife > 1f ? 1f : (float?)null);  // neutral dust, never "enemy red"
@@ -174,8 +177,14 @@ namespace KingLastPiece
                         main.startSizeMultiplier *= 1.35f;
                     }
                 }
-                else if (tint.HasValue) Recolor(ps, tint.Value);
-                if (dust || tint.HasValue)
+                else if (tint.HasValue || visualIntensity < 1f) Recolor(ps, tint ?? Color.white);
+                if (visualIntensity < 1f)
+                {
+                    main.startColor = main.startColor.color * visualIntensity;
+                    var trails = ps.trails;
+                    if (trails.enabled) trails.inheritParticleColor = true;
+                }
+                if (dust || tint.HasValue || visualIntensity < 1f)
                 {
                     var r = ps.GetComponent<ParticleSystemRenderer>();
                     var mats = r.sharedMaterials;
@@ -212,23 +221,26 @@ namespace KingLastPiece
         /// Low dust burst around a landing: only the smoke / dust layers of the NamuFX prefabs (no slashes),
         /// spread in a ring so the cracks in the middle stay readable. Falls back to grey sparks.
         /// </summary>
-        public static void Dust(Vector3 center, float radius)
+        public static void Dust(Vector3 center, float radius, float visualIntensity = 1f)
         {
             Sfx.Play("IMP_Dust", center);
             center.y = 0.15f;
             bool any = false;
             System.Predicate<string> dustOnly = n => n.Contains("smoke") || n.Contains("dust");
             int puffs = Mathf.Clamp(Mathf.RoundToInt(radius * 2.4f), 5, 11);
+            if (visualIntensity < 1f) puffs = Mathf.Max(1, Mathf.RoundToInt(puffs * 0.55f));
             float offset = Random.value * 360f;
             for (int i = 0; i < puffs; i++)
             {
                 Vector3 d = Quaternion.Euler(0f, offset + i * 360f / puffs, 0f) * Vector3.forward;
                 var kind = i % 2 == 0 ? SlashFxKind.AoeA : SlashFxKind.SlashA;
                 any |= Slash(kind, center + d * radius * Random.Range(0.45f, 0.75f), Quaternion.LookRotation(d),
-                    Mathf.Lerp(0.9f, 1.5f, radius / 4f), null, dustOnly, false, DustLife);
+                    Mathf.Lerp(0.9f, 1.5f, radius / 4f), null, dustOnly, false,
+                    DustLife * (visualIntensity < 1f ? 0.75f : 1f), visualIntensity: visualIntensity);
             }
-            if (!any) Effects.Shockwave(center, radius * 0.7f, new Color(0.22f, 0.2f, 0.18f), 0.45f);
-            Effects.Sparks(center, DustColor, Mathf.RoundToInt(6 + radius * 3f), 3.5f);
+            if (!any) Effects.Shockwave(center, radius * 0.7f, new Color(0.22f, 0.2f, 0.18f) * visualIntensity, 0.45f * (visualIntensity < 1f ? 0.75f : 1f));
+            Effects.Sparks(center, DustColor * visualIntensity,
+                Mathf.RoundToInt((6 + radius * 3f) * (visualIntensity < 1f ? 0.55f : 1f)), 3.5f);
         }
 
         /// <summary>
@@ -300,16 +312,20 @@ namespace KingLastPiece
         // ---------------------------------------------------------------- ground impact (slams / landings)
 
         /// <param name="strength">~0.6 small landing, 1 normal slam, 1.3+ big finisher.</param>
-        public static void GroundImpact(Vector3 center, float radius, float strength, bool hostile = false)
+        /// <param name="cracks">Leave cracks in the board (off for a thrown piece that has just hit the edge).</param>
+        /// <param name="ring">Colour of the big square ring at the centre (default: ember for a hostile impact, else the accent).</param>
+        /// <param name="ringSize">Half-width of that ring (default <paramref name="radius"/>), e.g. to outline the struck squares.</param>
+        public static void GroundImpact(Vector3 center, float radius, float strength, bool hostile = false, bool cracks = true,
+            Color? ring = null, float? ringSize = null)
         {
             center.y = 0f;
-            Sfx.Play("IMP_GroundCrack", center);
+            if (cracks) Sfx.Play("IMP_GroundCrack", center);
             Sfx.Play("IMP_BoardRipple", center);
-            Color accent = hostile ? Ember : Accent;
+            Color accent = ring ?? (hostile ? Ember : Accent);
             BoardFx.Ripple(center, radius, strength);
-            SquareRingFx.Spawn(center, radius, accent, 0.5f, 0f);
+            SquareRingFx.Spawn(center, ringSize ?? radius, accent, 0.5f, 0f);
             // The squares lift while rippling; the deep projector keeps the cracks visible.
-            CrackDecalFx.Spawn(center, Mathf.Min(6f, radius * 2f), strength * 0.8f, 1.1f);
+            if (cracks) CrackDecalFx.Spawn(center, Mathf.Min(6f, radius * 2f), strength * 0.8f, 1.1f);
             Confetti(center + Vector3.up * 0.1f, Vector3.zero, Mathf.RoundToInt(10 * strength), 4f * strength);
         }
 
@@ -480,7 +496,7 @@ namespace KingLastPiece
     /// <summary>Expanding square outline (a chess square) that sinks into the board.</summary>
     public class SquareRingFx : MonoBehaviour
     {
-        float radius, duration, t;
+        float radius, duration, t, widthScale = 1f;
         Transform[] sides;
 
         /// <param name="yaw">Square orientation (45 = a diamond); random 0/45 when omitted.</param>
@@ -492,7 +508,11 @@ namespace KingLastPiece
             var fx = go.AddComponent<SquareRingFx>();
             fx.radius = radius;
             fx.duration = duration;
-            var mat = MaterialLib.Emissive(color, 3f);
+            // A dark ring is drawn like the dark ripple of a piece set down (translucent onyx, no glow) and a little
+            // thicker; a light one glows.
+            bool dark = color.maxColorComponent < 0.15f;
+            var mat = dark ? MaterialLib.Transparent(new Color(color.r, color.g, color.b, Effects.WaveAlpha)) : MaterialLib.Emissive(color, 3f);
+            if (dark) fx.widthScale = 1.5f;
             fx.sides = new Transform[4];
             for (int i = 0; i < 4; i++)
                 fx.sides[i] = PieceFactory.Part(PrimitiveType.Cube, go.transform, Vector3.zero, Vector3.one, mat);
@@ -503,13 +523,14 @@ namespace KingLastPiece
             t += Time.deltaTime;
             float p = Mathf.Clamp01(t / duration);
             float r = Mathf.Lerp(0.3f, radius, 1f - (1f - p) * (1f - p));
-            float w = Mathf.Lerp(0.18f, 0.03f, p);
+            float w = Mathf.Lerp(0.18f, 0.03f, p) * widthScale;
             for (int i = 0; i < 4; i++)
             {
                 Vector3 n = Quaternion.Euler(0f, i * 90f, 0f) * Vector3.forward;
                 sides[i].localPosition = n * r;
                 sides[i].localRotation = Quaternion.Euler(0f, i * 90f + 90f, 0f);
-                sides[i].localScale = new Vector3(w, 0.02f, r * 2f + w);
+                // Two sides run over the corners, two stop short of them: no overlap (a translucent ring stays even).
+                sides[i].localScale = new Vector3(w, 0.02f, r * 2f + (i % 2 == 0 ? w : -w));
             }
             if (p >= 1f) Destroy(gameObject);
         }

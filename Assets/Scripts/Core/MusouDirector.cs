@@ -4,26 +4,29 @@ using UnityEngine;
 namespace KingLastPiece
 {
     /// <summary>
-    /// 무쌍 모드 (scene EndlessMode): survive 30 minutes on a 12×12 board while the black army keeps coming — a
-    /// Vampire-Survivors-style spawn director.
+    /// 무쌍 mode (scene EndlessMode): a 20-minute run on a 12×12 board while the black army keeps coming — a
+    /// Vampire-Survivors-style spawn director. At 20:00 the 체스메가트론 comes down; taking it wins the run (surviving
+    /// alone does not), and the army keeps coming during that fight.
     /// <list type="bullet">
     /// <item>A floor of pieces on the board that rises with time (a few at first, ~60 by the end), topped up a piece at
     /// a time, and a steady drip on top of it.</item>
     /// <item>Spawn patterns (<see cref="MusouPattern"/>), one at a time: each sets pieces down and waits for a kill
     /// condition (all of them taken, a key piece taken, every 5 pawns…), then the next is chosen by the time and by what
     /// is still standing on the board.</item>
-    /// <item>Every 2 minutes the army's strength is refreshed from logarithmic curves (health, attack); every fifth refresh
+    /// <item>Every 80 seconds the army's strength is refreshed from logarithmic curves (health, attack); every fifth refresh
     /// the pieces grow a size step. More dark pieces as time goes on.</item>
-    /// <item>Bosses on a schedule: a queen at 7:30, a dark I queen at 15:00, a dark II queen at 22:30. Each one taken
-    /// opens a boss chest (five items, keep two).</item>
+    /// <item>Bosses on a schedule: the black queen at 5:00, the Dark I queen at 10:00 and the Dark II queen at 15:00. Each
+    /// one taken opens a boss chest (five items, keep two). At 20:00 the 체스메가트론 (design doc §14).</item>
     /// <item>Captures give experience; every level is an item choice (three, keep one).</item>
     /// </list>
     /// </summary>
     public class MusouDirector
     {
-        public const float Duration = 30f * 60f, EraLength = 10f * 60f;
+        /// <summary>Run length: at this time the 체스메가트론 comes. The pace (patterns, strength, eras) was laid out for 30
+        /// minutes and is compressed proportionally to 20.</summary>
+        public const float Duration = 20f * 60f, EraLength = Duration / 3f;
         public const int BoardSize = 12, MaxAlive = 70;
-        static readonly (float at, int tier)[] BossTimes = { (450f, 0), (900f, 1), (1350f, 2) };
+        static readonly (float at, int tier)[] BossTimes = { (300f, 0), (600f, 1), (900f, 2) };
 
         readonly GameManager game;
         public MusouDirector(GameManager game) => this.game = game;
@@ -32,9 +35,13 @@ namespace KingLastPiece
         public float Elapsed { get; private set; }
         public float Minutes => Elapsed / 60f;
         public float Remaining => Mathf.Max(0f, Duration - Elapsed);
-        /// <summary>Strength step: 0 for the first ten minutes, then 1, then 2.</summary>
+        /// <summary>Strength step: 0 for the first third of the run (6:40), then 1, then 2.</summary>
         public int Era => Mathf.Min(2, Mathf.FloorToInt(Elapsed / EraLength));
-        public bool Cleared => Elapsed >= Duration;
+        /// <summary>The 체스메가트론 has been taken: the run is won.</summary>
+        public bool Won { get; private set; }
+        /// <summary>The 체스메가트론 is on the board (20:00 onward, until it falls).</summary>
+        public EnemyBase Megatron { get; private set; }
+        public bool MegatronCalled { get; private set; }
 
         /// <summary>Lab: jumps the clock forward (the eras, the boss schedule and the patterns follow).</summary>
         public void DebugAdvanceTo(float seconds) => Elapsed = Mathf.Max(Elapsed, seconds);
@@ -43,8 +50,13 @@ namespace KingLastPiece
 
         public int Level { get; private set; } = 1;
         public float Xp { get; private set; }
-        /// <summary>Experience for the next level (6 at level 1, +2.2 a level).</summary>
-        public float XpNeeded => Mathf.Round(4f + 2.2f * Level);
+        /// <summary>
+        /// Experience for the next level: round(XpBase × XpGrowth^level) — 6 at level 1, 54 at 10, 595 at 20. Steep on
+        /// purpose (development default): about 27 levels by 20:00, so with the boss chests a run gives ~30 items as the
+        /// design doc aims (the old 4 × 1.12^level gave ~50 items by 15:00 and the King outgrew everything).
+        /// </summary>
+        public float XpNeeded => Mathf.Round(XpBase * Mathf.Pow(XpGrowth, Level));
+        public const float XpBase = 5f, XpGrowth = 1.27f;
         public int PendingLevels { get; set; }
         public bool PendingChest { get; set; }
 
@@ -57,9 +69,14 @@ namespace KingLastPiece
             return b * (1f + 0.5f * e.EliteTier);
         }
 
-        void AddXp(float xp)
+        public const float BossPostureBreakXpLevels = 1f; // development default: one current level's XP, no gain multipliers
+
+        public void RewardBossPostureBreak() => AddXp(XpNeeded * BossPostureBreakXpLevels, false);
+
+        void AddXp(float xp, bool applyGain = true)
         {
-            Xp += xp * (1f + 0.25f * Era);
+            // The King's experience gain (items) multiplies every capture.
+            Xp += applyGain ? xp * (1f + 0.25f * Era) * game.Player.EffectiveStats.xpGain : xp;
             while (Xp >= XpNeeded)
             {
                 Xp -= XpNeeded;
@@ -70,17 +87,25 @@ namespace KingLastPiece
 
         // ---------------------------------------------------------------- strength
 
-        // The army's strength is refreshed every two minutes ("strength level" k = 0…15) from logarithmic curves, so it
-        // climbs fast early and levels off: health ×(1 + 0.9·ln(1 + 0.6k)) — ×2.25 at 10 min, ×3.07 at 30 — and
-        // attack ×(1 + 0.45·ln(1 + 0.6k)) — ×1.62 at 10 min, ×2.04 at 30. Every five refreshes (10, 20 min) the pieces
-        // also grow a size step (+10%). Pieces keep the strength they were set down with.
-        public const float StrengthInterval = 120f;
+        // The army's strength is refreshed every 80 seconds ("strength level" k = 0…15 over the 20 minutes). Health grows
+        // exponentially, ×HealthGrowth per level (×1.40 at 4:00, ×2.21 at 9:20, ×3.48 at 14:40, ×5.47 at 20:00): with the
+        // King's growth slowed (the XP curve above), his blows-to-kill climb a little through the run instead of falling.
+        // Attack keeps the gentle log curve ×(1 + 0.45·ln(1 + 0.6k)) — ×1.62 at 6:40, ×2.04 at 20:00. Every five refreshes
+        // (6:40, 13:20, 20:00) the pieces also grow a size step (+10%). Pieces keep the strength they were set down with.
+        public const float StrengthInterval = Duration / 15f;
         public const int SizeEvery = 5;
+        /// <summary>Health ×this per strength level (development default, from the measured growth curve).</summary>
+        public const float HealthGrowth = 1.12f;
+        /// <summary>Extra health of the 5/10/15-minute queens, and of the 체스메가트론 (development defaults: single-target
+        /// times to kill of a median build ≈ 50 s, 60 s, 75 s and 100 s with light attacks alone; counters and heavies
+        /// shorten them). Resulting health ≈ 4,400 / 12,300 / 32,700 / 77,000.</summary>
+        static readonly float[] BossHealthMult = { 1.5f, 1.55f, 1.6f };
+        public const float MegatronHealthMult = 2.35f;
 
-        /// <summary>Strength level: 0 at the start, +1 every two minutes.</summary>
+        /// <summary>Strength level: 0 at the start, +1 every 80 seconds.</summary>
         public int StrengthLevel => Mathf.FloorToInt(Elapsed / StrengthInterval);
         static float Curve(int k, float scale) => 1f + scale * Mathf.Log(1f + 0.6f * k);
-        public float HealthBoost => Curve(StrengthLevel, 0.9f);
+        public float HealthBoost => Mathf.Pow(HealthGrowth, StrengthLevel);
         public float DamageBoost => Curve(StrengthLevel, 0.45f);
         public int SizeSteps => StrengthLevel / SizeEvery;
         public float SizeMult => 1f + 0.1f * SizeSteps;
@@ -90,10 +115,10 @@ namespace KingLastPiece
         public float HealthMult(PieceType t) => HealthBoost * (t == PieceType.Queen ? EndlessRounds.QueenHealthBoost : 1f);
         public float StaggerMult => 1f + 0.3f * SizeSteps;
 
-        /// <summary>How likely a common piece is dark: none for the first three minutes, rising to 60% by the end.</summary>
-        float DarkChance => Mathf.Clamp((Minutes - 3f) / 27f * 0.6f + 0.12f * Era, 0f, 0.7f);
+        /// <summary>How likely a common piece is dark: none for the first two minutes, rising to 60% by 20:00.</summary>
+        float DarkChance => Mathf.Clamp((Minutes - 2f) / 18f * 0.6f + 0.12f * Era, 0f, 0.7f);
 
-        /// <summary>Tier of a common piece: mostly plain; a dark one is tier I, II from 10 minutes, III from 20.</summary>
+        /// <summary>Tier of a common piece: mostly plain; a dark one is tier I, II from 6:40, III from 13:20.</summary>
         public int RollTier(float bonus = 0f)
         {
             if (Random.value >= DarkChance + bonus) return 0;
@@ -104,11 +129,11 @@ namespace KingLastPiece
         /// <summary>A dark piece's tier for the patterns that bring strong pieces (at least I, rising with the era).</summary>
         public int DarkTier(int extra = 0) => Mathf.Clamp(1 + Era + extra, 1, EnemyBase.MaxEliteTier);
 
-        /// <summary>A common piece: pawns mostly; knights from 1 minute, bishops from 2, rooks from 4.</summary>
+        /// <summary>A common piece: pawns mostly; knights from 0:40, bishops from 1:20, rooks from 2:40.</summary>
         public PieceType RollType()
         {
             float m = Minutes;
-            float wP = 5f, wN = m >= 1f ? 1.2f : 0f, wB = m >= 2f ? 1.1f : 0f, wR = m >= 4f ? 0.8f + m / 30f : 0f;
+            float wP = 5f, wN = m >= 0.67f ? 1.2f : 0f, wB = m >= 1.33f ? 1.1f : 0f, wR = m >= 2.67f ? 0.8f + m / 20f : 0f;
             float r = Random.value * (wP + wN + wB + wR);
             if ((r -= wR) < 0f) return PieceType.Rook;
             if ((r -= wB) < 0f) return PieceType.Bishop;
@@ -252,8 +277,8 @@ namespace KingLastPiece
 
         // ---------------------------------------------------------------- flow
 
-        /// <summary>Pieces always on the board: a few at first, about 48 at the end (on the 12×12 board).</summary>
-        public int MinAlive => Mathf.Min(48, Mathf.RoundToInt(3f + 1.5f * Minutes));
+        /// <summary>Pieces always on the board: a few at first, 48 from about 20:00 (on the 12×12 board).</summary>
+        public int MinAlive => Mathf.Min(48, Mathf.RoundToInt(3f + 2.25f * Minutes));
         /// <summary>Seconds between extra pieces dripping in on top of the floor (4 s at first, 0.8 s at the end).</summary>
         float DripInterval => Mathf.Lerp(4f, 0.8f, Elapsed / Duration);
 
@@ -264,19 +289,21 @@ namespace KingLastPiece
         string lastPattern;
         readonly List<EnemyBase> bosses = new List<EnemyBase>();
 
-        public float NextBossIn => nextBoss < BossTimes.Length ? BossTimes[nextBoss].at - Elapsed : -1f;
-        public string NextBossName => nextBoss < BossTimes.Length ? QueenName(BossTimes[nextBoss].tier) : "";
+        public float NextBossIn => nextBoss < BossTimes.Length ? BossTimes[nextBoss].at - Elapsed : MegatronCalled ? -1f : Duration - Elapsed;
+        public string NextBossName => nextBoss < BossTimes.Length ? QueenName(BossTimes[nextBoss].tier) : MegatronCalled ? "" : MegatronName;
         static string QueenName(int tier) => tier == 0 ? "흑색 여왕" : $"다크 {new string('I', tier)} 여왕";
+        const string MegatronName = "체스메가트론";
 
         public void Begin()
         {
-            game.ShowBanner("무쌍 모드  ·  30분을 버텨라");
+            game.ShowBanner("무쌍 모드  ·  20:00 체스메가트론을 쓰러뜨려라");
             for (int i = 0; i < 3; i++) SpawnNear(PieceType.Pawn, 0, 4, 7);
         }
 
         public void Update(float dt)
         {
             Elapsed += dt;
+            if (Won) return;   // the run is over (the victory screen follows)
             if (StrengthLevel != lastStrength)
             {
                 // Every two minutes: the strength refreshes (every fifth time the pieces grow too).
@@ -287,6 +314,7 @@ namespace KingLastPiece
                 Sfx.Play(grow ? "GAME_FinalRound" : "GAME_RoundStart");
             }
             if (nextBoss < BossTimes.Length && Elapsed >= BossTimes[nextBoss].at) SpawnBoss(BossTimes[nextBoss++].tier);
+            if (!MegatronCalled && Elapsed >= Duration) SpawnMegatron();
 
             // The floor: top the board up a piece at a time; and a steady drip above it.
             int alive = Alive;
@@ -350,21 +378,48 @@ namespace KingLastPiece
             if (!RandomSquare(5, 9, out var s)) return;
             var q = game.SpawnEmpowered(PieceType.Queen, tier, BoardSlots.Center(s));
             if (q == null) return;
+            q.ScaleHealth(BossHealthMult[Mathf.Clamp(nextBoss - 1, 0, BossHealthMult.Length - 1)]);
             bosses.Add(q);
             game.ShowBanner($"{QueenName(tier)}이 나타났다");
             Sfx.Play("GAME_FinalRound");
             Sfx.Play("BGM_Boss");
         }
 
+        /// <summary>
+        /// 20:00: the 체스메가트론 comes down across the board from the King (its 3×3 body clear of him) — the normal mode's boss
+        /// (its health and patterns), with the army's strength of the time on top (health, attack, posture; no size step:
+        /// its 3×3 body is laid out in squares). The common pieces keep coming during the fight.
+        /// </summary>
+        void SpawnMegatron()
+        {
+            MegatronCalled = true;
+            int lo = BoardSlots.Size / 2 - 1, hi = BoardSlots.Size / 2;
+            var k = King;
+            var at = new Vector2Int(k.x <= lo ? hi + 3 : lo - 3, k.y <= lo ? hi + 3 : lo - 3);
+            var m = game.SpawnEnemy(PieceType.Megatron, BoardSlots.Center(at));
+            m.Empower(0, HealthBoost, StaggerMult, DamageBoost);
+            m.ScaleHealth(MegatronHealthMult);
+            Megatron = m;
+            game.ShowBanner($"{MegatronName}이 나타났다  ·  쓰러뜨리면 승리");
+            Sfx.Play("GAME_FinalRound");
+            Sfx.Play("BGM_Boss");
+        }
+
         public void OnKill(EnemyBase e)
         {
+            if (e == Megatron)
+            {
+                Won = true;
+                game.ShowBanner($"{MegatronName} 격파");
+                return;
+            }
             AddXp(XpFor(e));
             Current?.OnKill(this, e);
             if (bosses.Remove(e))
             {
                 PendingChest = true;
                 game.ShowBanner("여왕을 쓰러뜨렸다  ·  보스 보상");
-                if (bosses.Count == 0) Sfx.Play("BGM_Battle");
+                if (bosses.Count == 0 && Megatron == null) Sfx.Play("BGM_Battle");
             }
         }
     }

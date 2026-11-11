@@ -58,6 +58,14 @@ namespace KingLastPiece
 
         public void SetGlow(Color c) => glow = c;
 
+        /// <summary>A renderer added after setup (a chipped piece's inside layer) that should take the flash and glow too.</summary>
+        public void AddTintable(Renderer r)
+        {
+            if (r == null || tintable.Contains(r)) return;
+            tintable.Add(r);
+            applied = new Color(-1f, 0f, 0f);   // re-apply the current colour to it next frame
+        }
+
         protected virtual void LateUpdate()
         {
             // Unscaled so flashes survive hit-stop; fixed step when frames are being captured.

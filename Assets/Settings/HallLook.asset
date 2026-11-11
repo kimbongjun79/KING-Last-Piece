@@ -50,6 +50,22 @@ MonoBehaviour:
   dirtIntensity:
     m_OverrideState: 1
     m_Value: 0
+--- !u!114 &-7352041141248446635
+MonoBehaviour:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 81180773991d8724ab7f2d216912b564, type: 3}
+  m_Name: ChromaticAberration
+  m_EditorClassIdentifier: Unity.RenderPipelines.Universal.Runtime::UnityEngine.Rendering.Universal.ChromaticAberration
+  active: 1
+  intensity:
+    m_OverrideState: 1
+    m_Value: 0.04
 --- !u!114 &-4479515837262358187
 MonoBehaviour:
   m_ObjectHideFlags: 3
@@ -65,10 +81,10 @@ MonoBehaviour:
   active: 1
   postExposure:
     m_OverrideState: 1
-    m_Value: -0.1
+    m_Value: 0.3
   contrast:
     m_OverrideState: 1
-    m_Value: 18
+    m_Value: 10
   colorFilter:
     m_OverrideState: 1
     m_Value: {r: 0.96, g: 0.95, b: 1, a: 1}
@@ -77,7 +93,7 @@ MonoBehaviour:
     m_Value: 0
   saturation:
     m_OverrideState: 1
-    m_Value: -8
+    m_Value: -4
 --- !u!114 &-2175026653431715382
 MonoBehaviour:
   m_ObjectHideFlags: 3
@@ -99,13 +115,32 @@ MonoBehaviour:
     m_Value: {x: 0.5, y: 0.5}
   intensity:
     m_OverrideState: 1
-    m_Value: 0.42
+    m_Value: 0.3
   smoothness:
     m_OverrideState: 1
     m_Value: 0.5
   rounded:
     m_OverrideState: 1
     m_Value: 0
+--- !u!114 &-1295364325472685024
+MonoBehaviour:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 221518ef91623a7438a71fef23660601, type: 3}
+  m_Name: WhiteBalance
+  m_EditorClassIdentifier: Unity.RenderPipelines.Universal.Runtime::UnityEngine.Rendering.Universal.WhiteBalance
+  active: 1
+  temperature:
+    m_OverrideState: 1
+    m_Value: -6
+  tint:
+    m_OverrideState: 1
+    m_Value: 2
 --- !u!114 &-530932113343828500
 MonoBehaviour:
   m_ObjectHideFlags: 3
@@ -124,10 +159,10 @@ MonoBehaviour:
     m_Value: 1
   gaussianStart:
     m_OverrideState: 1
-    m_Value: 26
+    m_Value: 40
   gaussianEnd:
     m_OverrideState: 1
-    m_Value: 60
+    m_Value: 85
   gaussianMaxRadius:
     m_OverrideState: 1
     m_Value: 1.2
@@ -170,6 +205,9 @@ MonoBehaviour:
   - {fileID: -4479515837262358187}
   - {fileID: 1741709003585174946}
   - {fileID: -530932113343828500}
+  - {fileID: 3104372128669544529}
+  - {fileID: -1295364325472685024}
+  - {fileID: -7352041141248446635}
 --- !u!114 &1741709003585174946
 MonoBehaviour:
   m_ObjectHideFlags: 3
@@ -210,3 +248,28 @@ MonoBehaviour:
   maxNits:
     m_OverrideState: 1
     m_Value: 1000
+--- !u!114 &3104372128669544529
+MonoBehaviour:
+  m_ObjectHideFlags: 3
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 29fa0085f50d5e54f8144f766051a691, type: 3}
+  m_Name: FilmGrain
+  m_EditorClassIdentifier: Unity.RenderPipelines.Universal.Runtime::UnityEngine.Rendering.Universal.FilmGrain
+  active: 1
+  type:
+    m_OverrideState: 1
+    m_Value: 2
+  intensity:
+    m_OverrideState: 1
+    m_Value: 0.1
+  response:
+    m_OverrideState: 1
+    m_Value: 0.8
+  texture:
+    m_OverrideState: 1
+    m_Value: {fileID: 0}

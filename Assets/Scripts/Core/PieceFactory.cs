@@ -110,6 +110,9 @@ namespace KingLastPiece
 
         // ---------------------------------------------------------------- designed models (FBX in Resources/Models)
 
+        /// <summary>The White King's height on the board (the pieces' sizes are set against it).</summary>
+        public const float KingHeight = 2.1f;
+
         /// <summary>Designed model per piece type, its height on the board and a yaw fix so it faces +Z.</summary>
         static readonly Dictionary<PieceType, (string path, float height, float yaw)> Designed =
             new Dictionary<PieceType, (string, float, float)>
@@ -119,7 +122,7 @@ namespace KingLastPiece
                 { PieceType.Bishop, ("Models/Black_Chess_Bishop_v03", 1.95f, 0f) },
                 { PieceType.Rook, ("Models/Black_Chess_Rook_v03", 1.75f, 0f) },
                 { PieceType.Queen, ("Models/Black_Chess_Queen_v03", 2.5f, 0f) },
-                { PieceType.King, ("Models/White_Chess_King_v02", 2.1f, 0f) },
+                { PieceType.King, ("Models/White_Chess_King_v02", KingHeight, 0f) },
             };
 
         /// <summary>Black piece: the designed FBX when there is one, otherwise primitives.</summary>

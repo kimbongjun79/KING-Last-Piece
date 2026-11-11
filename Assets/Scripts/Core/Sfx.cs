@@ -23,5 +23,16 @@ namespace KingLastPiece
         {
             if (!string.IsNullOrEmpty(id)) Played?.Invoke(id, Vector3.zero, true);
         }
+
+        /// <summary>
+        /// Volume factor of a sound id from the options: BGM_ and AMB_ follow the music volume, everything else the effects
+        /// volume. The master volume is already applied by <see cref="AudioListener.volume"/>. The sound player multiplies
+        /// each source's volume by this when it plays a <see cref="Played"/> event.
+        /// </summary>
+        public static float Gain(string id)
+        {
+            bool music = !string.IsNullOrEmpty(id) && (id.StartsWith("BGM_") || id.StartsWith("AMB_"));
+            return music ? GameSettings.MusicVolume : GameSettings.SfxVolume;
+        }
     }
 }

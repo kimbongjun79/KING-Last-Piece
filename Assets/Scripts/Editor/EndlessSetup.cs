@@ -6,8 +6,8 @@ using UnityEngine;
 namespace KingLastPiece.EditorTools
 {
     /// <summary>
-    /// KING ▸ Setup ▸ Endless Assets: registers the AC Little Enchant Mesh VFX "Dark Lvl 1–3" auras of the empowered
-    /// pieces in the FxLibrary, with black alpha-blended URP copies of their (additive) particle materials.
+    /// KING ▸ Setup ▸ Endless Assets: registers one Dark Lvl 1 silhouette aura and the Ghost Fire ember,
+    /// with alpha-blended URP copies of the dark prefab's particle materials.
     /// CLI: -executeMethod KingLastPiece.EditorTools.EndlessSetup.SetupCli
     /// </summary>
     public static class EndlessSetup
@@ -15,6 +15,7 @@ namespace KingLastPiece.EditorTools
         const string LibraryPath = "Assets/Resources/FxLibrary.asset";
         const string AuraPrefabs = "Assets/AC Little Enchant Mesh VFX/Prefabs/";
         const string MaterialDir = "Assets/Materials/EliteAura";
+        const string GhostFirePrefab = "Assets/Tazo_fx/_Loop_effect/L_Ghost_fire.prefab";
         const string DizzyPrefab = "Assets/Tazo_fx/_Loop_effect/L_Dizzy(click play).prefab";
         static readonly Color Ink = new Color(0.03f, 0.03f, 0.035f, 1f);
 
@@ -37,21 +38,16 @@ namespace KingLastPiece.EditorTools
             var lib = AssetDatabase.LoadAssetAtPath<FxLibrary>(LibraryPath);
             if (lib == null) { Debug.LogError("[EndlessSetup] FxLibrary missing — run KING ▸ Setup ▸ Effects Assets first."); return; }
 
-            var auras = new GameObject[3];
-            for (int i = 0; i < 3; i++) auras[i] = AssetDatabase.LoadAssetAtPath<GameObject>($"{AuraPrefabs}Dark Lvl {i + 1}.prefab");
-
+            var aura = AssetDatabase.LoadAssetAtPath<GameObject>($"{AuraPrefabs}Dark Lvl 1.prefab");
             var sources = new List<Material>();
-            foreach (var a in auras)
-            {
-                if (a == null) continue;
-                foreach (var r in a.GetComponentsInChildren<ParticleSystemRenderer>(true))
+            if (aura != null)
+                foreach (var r in aura.GetComponentsInChildren<ParticleSystemRenderer>(true))
                     foreach (var m in r.sharedMaterials)
                         if (m != null && !sources.Contains(m)) sources.Add(m);
-            }
 
             var black = MakeBlack(sources);
-
-            lib.eliteAura = auras;
+            lib.eliteAura = aura;
+            lib.ghostFire = AssetDatabase.LoadAssetAtPath<GameObject>(GhostFirePrefab);
             lib.eliteAuraSource = sources.ToArray();
             lib.eliteAuraBlack = black;
 
@@ -73,7 +69,7 @@ namespace KingLastPiece.EditorTools
             lib.dizzySource = dizzySources.ToArray();
             lib.dizzyBlack = MakeBlack(dizzySources);
             EditorUtility.SetDirty(lib);
-            Debug.Log($"[EndlessSetup] {auras.Length} auras, {black.Length} black materials; dizzy {(dizzy != null)} with {lib.dizzyBlack.Length}.");
+            Debug.Log($"[EndlessSetup] aura {(aura != null)}, ghost fire {(lib.ghostFire != null)}, {black.Length} black materials; dizzy {(dizzy != null)} with {lib.dizzyBlack.Length}.");
         }
 
         /// <summary>Alpha-blended black URP particle copies of (additive) effect materials, keeping their textures.</summary>

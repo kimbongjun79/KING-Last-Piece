@@ -101,6 +101,8 @@ namespace KingLastPiece
 
         // Pose targets for this frame.
         float tHipY, tHipPitch, tHipRoll, tTorsoPitch, tTorsoYaw, tHeadDown, tRootLift;
+        /// <summary>The torso's turn follows <see cref="tTorsoYaw"/> exactly this frame (the wheel's sweep).</summary>
+        bool tTorsoDrive;
         readonly Vector3[] tHand = new Vector3[2];
         readonly bool[] tHandDrive = new bool[2];
         float bodyFreq, bodyDamp, handFreq, handDamp;
@@ -199,7 +201,8 @@ namespace KingLastPiece
             hipPitch.Step(tHipPitch, bf, bd, dt);
             hipRoll.Step(tHipRoll, bf, bd, dt);
             torsoPitch.Step(tTorsoPitch, bf, bd, dt);
-            torsoYaw.Step(tTorsoYaw, bf * 1.2f, bd, dt);
+            if (tTorsoDrive) torsoYaw = new Spring { x = tTorsoYaw };
+            else torsoYaw.Step(tTorsoYaw, bf * 1.2f, bd, dt);
             bool promoting = current == Pattern.Promotion && state == EState.Windup;
             crownS.Step(phase2 && !promoting ? 1f : crownGrown, 1.1f, 0.45f, dt);
             for (int i = 0; i < 2; i++)
@@ -248,6 +251,7 @@ namespace KingLastPiece
                 for (int l = 0; l < 4; l++) Plant(l, Snap(transform.TransformPoint(FootRest[l])), true);
                 hipY.v -= 4f;
                 Vfx.Dust(FlatPos + transform.forward * 2f, 3.5f);
+                Sfx.Play("ROOK_WallHit", transform.position);
                 Game.Rig.Shake(0.45f);
             }
             else if (current == Pattern.Drop || (current == Pattern.Wheel && step == 0))
@@ -290,6 +294,7 @@ namespace KingLastPiece
             tHipRoll = 0f;
             tTorsoPitch = 8f + breath * 10f;
             tTorsoYaw = 0f;
+            tTorsoDrive = false;
             tHeadDown = 0f;
             tRootLift = 0f;
             bodyFreq = 1.6f; bodyDamp = 0.55f;
@@ -387,6 +392,8 @@ namespace KingLastPiece
                 case Pattern.Smash:
                 {
                     // One fist raised high behind, the torso coiled away — then hammered down onto the King's square.
+                    // The promoted third: both fists together overhead.
+                    if (step == 2) { DoubleHammer(smashTarget, windup, attack, raise, tremble, a, back); break; }
                     int i = side > 0 ? 1 : 0;
                     Vector3 raised = W(side * 1.4f, 9.6f, -1.2f);
                     Vector3 hit = BoardPoint(smashTarget, 0.6f);
@@ -423,26 +430,20 @@ namespace KingLastPiece
                 case Pattern.Sweep:
                 case Pattern.DoubleSweep:
                 {
-                    // The sweeping arm (both, promoted) raised out to the side — then swept low across the front.
+                    // The sweeping arm (both, promoted) drawn far out and back, low — a swing coming — then swept across
+                    // the front along the very curve the strike's squares are timed on (SweepHand).
                     bool both = current == Pattern.DoubleSweep;
-                    float reach = both ? 9f : phase2 ? 8.6f : 7.2f;
                     for (int i = 0; i < 2; i++)
                     {
                         int sd = Side(i);
                         if (!both && sd != side) continue;
-                        Vector3 raised = W(sd * 5.2f, both ? 8.6f : 8.2f, both ? -0.4f : 0.2f);
-                        Vector3 p0 = W(sd * (both ? 6.4f : 6.0f), 1.0f, both ? 0f : 1.6f);
-                        Vector3 p1 = W(sd * (both ? 1.0f : 0f), 0.6f, reach);
-                        Vector3 p2 = both ? W(-sd * 3.0f, 1.0f, 4.0f) : W(-sd * 5.4f, 1.0f, 2.0f);
-                        if (windup) tHand[i] = Vector3.Lerp(IdleHand(i), raised, raise) + Vector3.up * tremble;
+                        if (windup) tHand[i] = Vector3.Lerp(IdleHand(i), transform.TransformPoint(SweepHand(sd, both, 0f)), raise) + Vector3.up * tremble;
                         else if (attack)
                         {
-                            float u = Mathf.InverseLerp(0.15f, 1f, a);
-                            Vector3 arc = (1 - u) * (1 - u) * p0 + 2 * (1 - u) * u * p1 + u * u * p2;
-                            tHand[i] = a < 0.15f ? Vector3.Lerp(raised, p0, a / 0.15f) : arc;
+                            tHand[i] = transform.TransformPoint(SweepHand(sd, both, a));
                             tHandDrive[i] = true;
                         }
-                        else tHand[i] = Vector3.Lerp(p2, IdleHand(i), back);
+                        else tHand[i] = Vector3.Lerp(transform.TransformPoint(SweepHand(sd, both, 1f)), IdleHand(i), back);
                     }
                     if (both)
                     {
@@ -539,8 +540,11 @@ namespace KingLastPiece
                 case Pattern.Wheel:
                 {
                     // Arms flung out wide and low — then a slow turn sweeping the whole board, finishing the turn as it recovers.
+                    // While it turns the fists and the torso follow the turn exactly (no lag): each square is struck as an
+                    // arm (straight out at ±90°) comes over it.
                     float yaw = windup ? WheelFrom * raise : attack ? WheelYaw(a) : Mathf.Lerp(WheelFrom + WheelTurn, 360f, back);
                     tTorsoYaw = yaw;
+                    tTorsoDrive = attack;
                     tHipY = HipRest - 0.25f;
                     tHipPitch = 6f;
                     tTorsoPitch = recover ? Mathf.Lerp(14f, 8f, back) : 14f;
@@ -549,8 +553,9 @@ namespace KingLastPiece
                     handDamp = 0.6f;
                     for (int i = 0; i < 2; i++)
                     {
-                        Vector3 spun = transform.TransformPoint(Quaternion.Euler(0f, yaw, 0f) * new Vector3(Side(i) * 8f, 1.0f, 0.4f));
+                        Vector3 spun = transform.TransformPoint(Quaternion.Euler(0f, yaw, 0f) * new Vector3(Side(i) * 8f, 1.0f, 0f));
                         tHand[i] = recover ? Vector3.Lerp(spun, IdleHand(i), back) : windup ? Vector3.Lerp(IdleHand(i), spun, raise) : spun;
+                        tHandDrive[i] = attack;
                         if (attack && Random.value < 0.35f) Vfx.StepDust(new Vector3(hand[i].x.x, 0f, hand[i].x.z), transform.right * Side(i));
                     }
                     break;
@@ -630,7 +635,8 @@ namespace KingLastPiece
                 {
                     // Reach back over the shoulder, pluck pawns off its own back, hurl them high at the King's squares.
                     int i = side > 0 ? 1 : 0;
-                    Vector3 pluck = W(side * 1.2f, 7.6f, -2.2f), cocked = W(side * 2.6f, 9.2f, 1.2f), thrown = W(side * 2.4f, 4.2f, 5.2f);
+                    // Cocked back at shoulder height like a pitcher (not overhead like the smash): a throw is coming.
+                    Vector3 pluck = W(side * 1.2f, 7.6f, -2.2f), cocked = W(side * 3.6f, 6.0f, -3.2f), thrown = W(side * 2.4f, 4.2f, 5.2f);
                     if (windup)
                     {
                         float k1 = Mathf.Clamp01(raise * 1.6f), k2 = Mathf.Clamp01(raise * 1.6f - 0.6f);
@@ -654,10 +660,98 @@ namespace KingLastPiece
                     }
                     break;
                 }
+
+                case Pattern.Prison when step == 1:
+                    DoubleHammer(smashTarget, windup, attack, raise, tremble, a, back);
+                    break;
+
+                case Pattern.Prison:
+                {
+                    // Arms flung wide and low to the sides, the chest thrown forward — then clapped in toward the King:
+                    // the ring of pawns rises round him.
+                    for (int i = 0; i < 2; i++)
+                    {
+                        Vector3 wide = W(Side(i) * 7.4f, 1.4f, 0.6f), clapped = W(Side(i) * 1.2f, 1.6f, 6.2f);
+                        if (windup) tHand[i] = Vector3.Lerp(IdleHand(i), wide, raise) + Vector3.up * tremble;
+                        else if (attack) { tHand[i] = Vector3.Lerp(wide, clapped, a * a); tHandDrive[i] = true; }
+                        else tHand[i] = clapped;   // held while the walls stand (the smash follows at once)
+                    }
+                    tHipY = HipRest - 0.2f * raise;
+                    tTorsoPitch = windup ? Mathf.Lerp(8f, 26f, raise) : 28f;
+                    tHeadDown = -15f * raise;
+                    if (attack) bodyFreq = 4f;
+                    break;
+                }
+
+                case Pattern.PawnWall:
+                {
+                    if (step == 0)
+                    {
+                        // Both fists driven into the board in front, hips low — then heaved up: the wall rises.
+                        for (int i = 0; i < 2; i++)
+                        {
+                            Vector3 dug = W(Side(i) * 2.6f, 0.1f, 3.4f), heaved = W(Side(i) * 3.0f, 6.6f, 3.8f);
+                            if (windup) tHand[i] = Vector3.Lerp(IdleHand(i), dug, raise);
+                            else if (attack) { tHand[i] = Vector3.Lerp(dug, heaved, a * a); tHandDrive[i] = true; }
+                            else tHand[i] = heaved;
+                        }
+                        tHipY = windup ? Mathf.Lerp(HipRest, HipLow, raise) + tremble : attack ? Mathf.Lerp(HipLow, HipRest + 0.4f, a) : HipRest + 0.4f;
+                        tTorsoPitch = windup ? Mathf.Lerp(8f, 30f, raise) : attack ? Mathf.Lerp(30f, -6f, a) : -6f;
+                        if (attack) bodyFreq = 4f;
+                    }
+                    else
+                    {
+                        // Each beat: both palms drawn back to the chest, then shoved forward — the wall moves a line on.
+                        for (int i = 0; i < 2; i++)
+                        {
+                            Vector3 drawn = W(Side(i) * 2.2f, 3.4f, 0.4f), shoved = W(Side(i) * 2.4f, 3.2f, 6.4f);
+                            if (windup) tHand[i] = Vector3.Lerp(tHand[i], drawn, raise);
+                            else if (attack) { tHand[i] = Vector3.Lerp(drawn, shoved, a * a); tHandDrive[i] = true; }
+                            else tHand[i] = Vector3.Lerp(shoved, IdleHand(i), step == 3 ? back : 0f);
+                        }
+                        tTorsoPitch = attack ? 22f : windup ? Mathf.Lerp(14f, 2f, raise) : Mathf.Lerp(22f, 8f, step == 3 ? back : 0f);
+                        if (attack) bodyFreq = 5f;
+                    }
+                    break;
+                }
             }
         }
 
+        /// <summary>Both fists clasped high overhead — then brought down together onto <paramref name="target"/>.</summary>
+        void DoubleHammer(Vector2Int target, bool windup, bool attack, float raise, float tremble, float a, float back)
+        {
+            Vector3 hit = BoardPoint(target, 0.5f);
+            for (int i = 0; i < 2; i++)
+            {
+                Vector3 up = W(Side(i) * 1.0f, 10.4f, -1.0f), down = hit + transform.right * (Side(i) * 0.9f * BodyScale);
+                if (windup) tHand[i] = Vector3.Lerp(IdleHand(i), up, raise) + Vector3.up * tremble;
+                else if (attack) { tHand[i] = Vector3.Lerp(up, down, a * a); tHandDrive[i] = true; }
+                else tHand[i] = Vector3.Lerp(down, IdleHand(i), back);
+            }
+            tHipY = windup ? HipRest + 0.6f * raise + tremble : attack ? Mathf.Lerp(HipRest + 0.6f, HipRest - 0.3f, a * a) : Mathf.Lerp(HipRest - 0.3f, HipRest, back);
+            tHipPitch = windup ? Mathf.Lerp(6f, -14f, raise) : attack ? Mathf.Lerp(-14f, 24f, a * a) : Mathf.Lerp(24f, 6f, back);
+            tTorsoPitch = windup ? Mathf.Lerp(8f, -16f, raise) : attack ? Mathf.Lerp(-16f, 32f, a * a) : Mathf.Lerp(32f, 8f, back);
+            if (attack) bodyFreq = 4f;
+        }
+
         static Vector3 BoardPoint(Vector2Int square, float height) => BoardSlots.Center(square) + Vector3.up * height;
+
+        /// <summary>
+        /// A sweeping fist in the boss's own space at progress <paramref name="a"/> of the strike (0 = its wind-up pose:
+        /// drawn far out and back, low): the first 15% brings it round beside the body, then a curve low across the front
+        /// to the other side. The squares' strike times are read off this same curve (ChessMegatron.SweepReach).
+        /// </summary>
+        Vector3 SweepHand(int sd, bool both, float a)
+        {
+            float reach = both ? 9f : phase2 ? 8.6f : 7.2f;
+            Vector3 drawn = both ? new Vector3(sd * 6.8f, 2.4f, -2.2f) : new Vector3(sd * 6.2f, 2.0f, -2.6f);
+            Vector3 p0 = new Vector3(sd * (both ? 6.4f : 6.0f), 1.0f, both ? 0f : 1.6f);
+            Vector3 p1 = new Vector3(sd * (both ? 1.0f : 0f), 0.6f, reach);
+            Vector3 p2 = both ? new Vector3(-sd * 3.0f, 1.0f, 4.0f) : new Vector3(-sd * 5.4f, 1.0f, 2.0f);
+            if (a < 0.15f) return Vector3.Lerp(drawn, p0, a / 0.15f);
+            float u = Mathf.InverseLerp(0.15f, 1f, a);
+            return (1 - u) * (1 - u) * p0 + 2 * (1 - u) * u * p1 + u * u * p2;
+        }
 
         /// <summary>Hurls one pawn at each struck square; they land as the squares are hit (the active phase is their flight).</summary>
         void ThrowPawns(Vector3 from)
@@ -725,7 +819,7 @@ namespace KingLastPiece
             if (footDriven[l]) return footTarget[l];
             if (!stepping[l]) return planted[l];
             float u = Mathf.Clamp01(stepT[l]);
-            return Vector3.Lerp(stepFrom[l], stepTo[l], PoseTrack.Curve(Ease.InOut, u)) + Vector3.up * (Mathf.Sin(u * Mathf.PI) * StepHeight);
+            return Vector3.Lerp(stepFrom[l], stepTo[l], PoseTrack.Curve(Ease.InOut, u)) + Vector3.up * (Mathf.Sin(u * Mathf.PI) * StepHeight * BodyScale);
         }
 
         // ---------------------------------------------------------------- applying the pose
@@ -945,6 +1039,46 @@ namespace KingLastPiece
             Crumble.Spawn(GetComponentsInChildren<Renderer>(), to - from, new Color(0.02f, 0.02f, 0.025f), 0.8f);
             Vfx.Dust(to, 1.2f);
             Destroy(gameObject);
+        }
+    }
+
+    /// <summary>
+    /// A pawn of the colossus's walls (pawn wall, stalemate prison): bursts up out of its square in a blink as the square is
+    /// struck, stands there, then sinks back into the board (after <see cref="hold"/> s, or when told to).
+    /// </summary>
+    public class WallPawn : MonoBehaviour
+    {
+        const float RiseTime = 0.08f, SinkTime = 0.3f;
+        float t, hold, depth, sinkAt = -1f;
+        Transform model;
+
+        /// <param name="hold">Seconds it stands (∞: until <see cref="Sink"/>).</param>
+        public static WallPawn Raise(Vector2Int square, float hold)
+        {
+            var go = new GameObject("WallPawn");
+            go.transform.position = BoardSlots.Center(square);
+            go.transform.rotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
+            var p = go.AddComponent<WallPawn>();
+            p.model = PieceFactory.BuildEnemy(PieceType.Pawn, go.transform);
+            float s = 1.25f * GameManager.TileSize / GameManager.BaseTileSize;
+            p.model.localScale = Vector3.one * s;
+            p.depth = 1.35f * s + 0.2f;
+            p.model.localPosition = Vector3.down * p.depth;
+            p.hold = hold;
+            Vfx.StepDust(go.transform.position, Vector3.up);
+            return p;
+        }
+
+        public void Sink() { if (sinkAt < 0f) sinkAt = t; }
+
+        void Update()
+        {
+            t += Time.deltaTime;
+            if (sinkAt < 0f && t >= RiseTime + hold) sinkAt = t;
+            float up = Mathf.Clamp01(t / RiseTime);
+            float down = sinkAt < 0f ? 0f : Mathf.Clamp01((t - sinkAt) / SinkTime);
+            model.localPosition = Vector3.down * (depth * (1f - up * up) + depth * down * down);
+            if (down >= 1f) Destroy(gameObject);
         }
     }
 }

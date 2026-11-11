@@ -4,13 +4,15 @@ using UnityEngine;
 namespace KingLastPiece
 {
     /// <summary>
-    /// Enemy attack warning, drawn on the chessboard itself while a piece winds up:
+    /// Enemy attack warning, drawn on the chessboard itself while a piece winds up and strikes — timed on the moment the
+    /// attack reaches the King (<see cref="SetTiming"/>), not on the end of the wind-up:
     /// <list type="bullet">
     /// <item>Lit squares — the attacker's own square (knights excepted) and every square the attack will reach glow
-    /// red and fill from the centre outward as the wind-up runs; a fully red square means "now". Charges fill square
-    /// by square from the attacker to the end of the charge; a knight's cross fills its centre, then the arms.</item>
-    /// <item>Timing — for the last <see cref="FlashTime"/> seconds the square outlines and the route blink white: the
-    /// cue for a perfect dodge.</item>
+    /// red and fill as the attack comes; they are full at the moment it lands. Charges fill square by square from the
+    /// attacker to the end of the charge; a knight's cross fills its centre, then the arms.</item>
+    /// <item>Timing — the squares fill as the attack comes (that is the "get ready"); the outlines and the route light
+    /// up solid white once, as long as the perfect dodge's window lasts but <see cref="ReactionLead"/> earlier, so that a
+    /// roll pressed on seeing the white (a human's reaction time later) starts inside the window.</item>
     /// <item>Route — a dotted path that lights up in sequence: along the line for charges and thrusts, the L for a
     /// knight's leap.</item>
     /// <item>Knight leaps — the landing square (and the cross it strikes) lit, plus a translucent ghost of the knight
@@ -19,7 +21,14 @@ namespace KingLastPiece
     /// </summary>
     public class Telegraph : MonoBehaviour
     {
-        public const float FlashTime = 0.2f;
+        /// <summary>A player's reaction time: the white comes this much before the perfect dodge's window.</summary>
+        public const float ReactionLead = 0.2f;
+        /// <summary>
+        /// Seconds before the attack lands during which the warning shows white: the perfect dodge's window (a roll started
+        /// 0.03–0.14 s before the blow lands), moved <see cref="ReactionLead"/> earlier.
+        /// </summary>
+        public static float PerfectFrom => PlayerController.IFrameStart + ReactionLead;
+        public static float PerfectTo => PlayerController.JustWindow + ReactionLead;
 
         enum Kind { Line, Area, Leap, Strip }
 
@@ -39,6 +48,8 @@ namespace KingLastPiece
 
         Kind kind;
         float windup, progress;
+        /// <summary>Seconds until the attack lands (drives the white cues).</summary>
+        float impactIn = float.PositiveInfinity;
         Vector3 start, dir, center;
         float length;
         readonly List<Cell> cells = new List<Cell>();
@@ -53,6 +64,11 @@ namespace KingLastPiece
         Vector3 routeStart, routeDir;
         float routeLength = -1f;
         Material baseMat, fillMat, ghostMat;
+        // Tinted outline and route-dot materials (see Tint); null: the shared red ones. Not field initializers: making a
+        // material loads its template, which Unity forbids while the component is being constructed.
+        Material edgeMat, dotMat;
+        Material Edge => edgeMat != null ? edgeMat : EdgeMat;
+        Material Dot => dotMat != null ? dotMat : DotMat;
 
         static float Tile => GameManager.TileSize;
         static readonly Color Red = new Color(1f, 0.12f, 0.05f);
@@ -84,12 +100,12 @@ namespace KingLastPiece
             var root = t.cellRoot;
             t.stripBase = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.baseMat);
             t.stripFill = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.fillMat);
-            t.stripFront = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, EdgeMat);
+            t.stripFront = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge);
             t.stripRails = new[]
             {
-                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, EdgeMat),
-                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, EdgeMat),
-                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, EdgeMat),
+                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
+                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
+                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
             };
             foreach (var r in root.GetComponentsInChildren<Renderer>()) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             return t;
@@ -120,7 +136,7 @@ namespace KingLastPiece
             stripRails[2].SetPositionAndRotation(start + dir * len + Vector3.up * 0.034f, rot);
             stripRails[2].localScale = new Vector3(w + rail, 0.012f, rail);
 
-            var m = white ? FlashMat : EdgeMat;
+            var m = white ? FlashMat : Edge;
             foreach (var t in stripRails)
             {
                 var r = t.GetComponent<Renderer>();
@@ -268,7 +284,37 @@ namespace KingLastPiece
             }
         }
 
-        public void SetProgress(float p) => progress = Mathf.Clamp01(p);
+        /// <summary>Fill <paramref name="p"/> (0–1) with the attack landing at the end of the wind-up.</summary>
+        public void SetProgress(float p)
+        {
+            progress = Mathf.Clamp01(p);
+            impactIn = windup * (1f - progress);
+        }
+
+        /// <summary>Fill <paramref name="p"/> (0–1, full when it lands) and the seconds until the attack reaches the King.</summary>
+        public void SetTiming(float p, float timeToImpact)
+        {
+            progress = Mathf.Clamp01(p);
+            impactIn = timeToImpact;
+        }
+
+        /// <summary>
+        /// Mixes <paramref name="amount"/> (0–1) of <paramref name="tint"/> into the warning's red: its squares, outlines and
+        /// route dots (a Dark piece's feint shows its usual warning, just faintly of another colour).
+        /// </summary>
+        public void Tint(Color tint, float amount)
+        {
+            edgeMat = MaterialLib.Emissive(Color.Lerp(Red, tint, amount), 2.6f);
+            dotMat = MaterialLib.Emissive(Color.Lerp(new Color(1f, 0.32f, 0.08f), tint, amount), 3f);
+            foreach (var m in new[] { baseMat, fillMat })
+            {
+                var c = m.GetColor("_BaseColor");
+                var mixed = Color.Lerp(c, tint, amount);
+                mixed.a = c.a;
+                m.SetColor("_BaseColor", mixed);
+                if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", Color.Lerp(m.GetColor("_EmissionColor"), tint * 0.6f, amount));
+            }
+        }
 
         // ---------------------------------------------------------------- squares
 
@@ -365,10 +411,10 @@ namespace KingLastPiece
             if (!outlines) return cell;
             float h = size * 0.5f, w = 0.06f;
             Vector3 c = c0 + Vector3.up * 0.036f;
-            cell.edges[0] = PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), EdgeMat);
-            cell.edges[1] = PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), EdgeMat);
-            cell.edges[2] = PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), EdgeMat);
-            cell.edges[3] = PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), EdgeMat);
+            cell.edges[0] = PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), Edge);
+            cell.edges[1] = PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), Edge);
+            cell.edges[2] = PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), Edge);
+            cell.edges[3] = PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), Edge);
             foreach (var e in cell.edges) e.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             return cell;
         }
@@ -388,7 +434,7 @@ namespace KingLastPiece
             Vector3 step = len > 0.001f ? (b - a) / len : Vector3.forward;
             for (float s = 0f; s <= len + 0.001f; s += 0.4f)
                 dots.Add(PieceFactory.Part(PrimitiveType.Cube, routeRoot, a + step * s + Vector3.up * 0.05f,
-                    new Vector3(0.13f, 0.012f, 0.13f), DotMat, new Vector3(0f, 45f, 0f)));
+                    new Vector3(0.13f, 0.012f, 0.13f), Dot, new Vector3(0f, 45f, 0f)));
         }
 
         /// <summary>The knight's L: the long leg first, then the short one.</summary>
@@ -409,12 +455,17 @@ namespace KingLastPiece
             ghostMat = new Material(MaterialLib.Transparent(new Color(1f, 0.15f, 0.08f, 0.3f), new Color(1.2f, 0.12f, 0.04f)));
             var clone = Instantiate(model.gameObject, transform);
             clone.name = "Ghost";
+            // The piece as it was before any break: no holes in the ghost.
+            PieceDamageFx.UseIntactMeshes(model, clone.transform);
             foreach (var b in clone.GetComponentsInChildren<MonoBehaviour>()) Destroy(b);
-            // Only the piece itself: no copy of what it wears (a Dark piece's aura, the dizzy swirl, trails).
+            // Only the piece itself: no copy of what it wears (a Dark piece's aura, the dizzy swirl, trails) nor of the
+            // break's layers over its body (stacked in the ghost's see-through material, they glared on the landing square).
             foreach (var ps in clone.GetComponentsInChildren<ParticleSystem>(true))
                 if (ps != null) DestroyImmediate(ps.gameObject);
             foreach (var tr in clone.GetComponentsInChildren<TrailRenderer>(true))
                 if (tr != null) DestroyImmediate(tr.gameObject);
+            foreach (var r in clone.GetComponentsInChildren<Renderer>(true))
+                if (r != null && PieceDamageFx.IsOverlay(r.transform)) DestroyImmediate(r.gameObject);
             foreach (var r in clone.GetComponentsInChildren<Renderer>())
             {
                 var mats = new Material[r.sharedMaterials.Length];
@@ -440,9 +491,9 @@ namespace KingLastPiece
         void Update()
         {
             float p = progress;
-            float timeLeft = windup * (1f - p);
-            // Blink fast in the final moment: white on/off.
-            bool white = timeLeft <= FlashTime && Mathf.Repeat(timeLeft * 30f, 2f) < 1.2f;
+            float t = impactIn;
+            // Solid white once, the reaction time before the perfect dodge's window; red otherwise (the fill is the "get ready").
+            bool white = t >= PerfectFrom && t <= PerfectTo;
             if (kind == Kind.Strip)
             {
                 UpdateStrip(p, white);
@@ -475,7 +526,7 @@ namespace KingLastPiece
                 foreach (var e in c.edges)
                 {
                     var r = e.GetComponent<Renderer>();
-                    var m = white ? FlashMat : EdgeMat;
+                    var m = white ? FlashMat : Edge;
                     if (r.sharedMaterial != m) r.sharedMaterial = m;
                 }
             }
@@ -490,7 +541,7 @@ namespace KingLastPiece
                 float wave = Mathf.Repeat(Time.time * speed - i * 0.12f, 1f);
                 dots[i].localScale = new Vector3(0.13f, 0.012f, 0.13f) * Mathf.Lerp(0.6f, 1.3f, wave < 0.3f ? 1f - wave / 0.3f : 0f);
                 var r = dots[i].GetComponent<Renderer>();
-                var m = white ? FlashMat : DotMat;
+                var m = white ? FlashMat : Dot;
                 if (r.sharedMaterial != m) r.sharedMaterial = m;
             }
 

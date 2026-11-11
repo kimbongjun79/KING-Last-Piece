@@ -208,52 +208,42 @@ namespace KingLastPiece
     }
 
     /// <summary>
-    /// Sword Wave (special item): a NamuFX slash flying straight ahead from the 4th light hit (fresh slashes keep riding
-    /// along with it while it flies, white sparks trailing); it passes through pieces, striking each once. Without the
-    /// NamuFX pack it falls back to a white crescent of blade light with a glowing streak.
+    /// The boss counter's ranged wave: a NamuFX ink slash flying at the dodged boss (fresh ink slashes keep riding along
+    /// with it, its sparks in the counter's blue), leaving ink marks behind every <see cref="InkMarkEvery"/> seconds and
+    /// cutting every piece on its way. Without the NamuFX pack it falls back to a white crescent with a glowing streak.
+    /// (<see cref="BuildCrescent"/> is shared with the 무쌍 sword waves.)
     /// </summary>
     public class SwordWaveFx : MonoBehaviour
     {
-        const float Speed = 20f, BossCounterSpeed = 13f, HalfWidth = 1.3f, SlashEvery = 0.11f, SlashScale = 1.5f;
+        const float Speed = 13f, HalfWidth = 1.3f, SlashEvery = 0.11f, SlashScale = 1.5f;
+        const float InkMarkEvery = 0.07f, InkMarkScale = 1.1f;
         static Mesh crescent;
 
         PlayerController owner;
         EnemyBase counterTarget;
         Vector3 dir;
-        float reach, size = 1f, travelled, sparkTimer, slashTimer = SlashEvery;
-        bool namu, bossCounterWave;
+        float reach, size = 1f, travelled, sparkTimer, slashTimer = SlashEvery, inkMarkTimer;
+        bool namu;
         Material coreMat, glowMat;
         readonly HashSet<EnemyBase> struck = new HashSet<EnemyBase>();
 
-        /// <param name="size">Scales the wave (its width and slashes) — the attack range.</param>
-        public static void Spawn(PlayerController owner, Vector3 from, Vector3 dir, float reach, float size = 1f) =>
-            Create(owner, from, dir, reach, size);
-
-        /// <summary>A single homing sword wave for a boss counter; only the dodged boss can be struck.</summary>
+        /// <summary>A single homing sword wave for a boss counter; only the dodged boss ends it.</summary>
         public static void SpawnBossCounter(PlayerController owner, EnemyBase target, Vector3 from)
         {
             if (owner == null || target == null || target.IsDead) return;
             Vector3 dir = target.FlatPos - from;
             if (dir.sqrMagnitude < 0.01f) return;
-            var wave = Create(owner, from, dir, GameManager.BoardHalf * 2.7f, 1.25f);
-            wave.counterTarget = target;
-            wave.bossCounterWave = true;
-            wave.name = "Boss Counter Wave";
-        }
-
-        static SwordWaveFx Create(PlayerController owner, Vector3 from, Vector3 dir, float reach, float size)
-        {
-            var go = new GameObject("Sword Wave");
+            var go = new GameObject("Boss Counter Wave");
             go.transform.position = new Vector3(from.x, 0.9f, from.z);
             dir.y = 0f;
             go.transform.rotation = Quaternion.LookRotation(dir.normalized);
             var w = go.AddComponent<SwordWaveFx>();
             w.owner = owner;
             w.dir = dir.normalized;
-            w.reach = reach;
-            w.size = size;
+            w.reach = GameManager.BoardHalf * 2.7f;
+            w.size = 1.25f;
+            w.counterTarget = target;
             w.Build();
-            return w;
         }
 
         void Build()
@@ -269,13 +259,13 @@ namespace KingLastPiece
         }
 
         /// <summary>
-        /// White NamuFX slashes riding along with the wave: the slash and its mirror image laid over each other, so the
-        /// lopsided arc reads as a symmetric crescent.
+        /// NamuFX ink slashes riding along with the wave: the slash and its mirror image laid over each other, so the
+        /// lopsided arc reads as a symmetric crescent (the ink keeps its own colours).
         /// </summary>
         bool Slash()
         {
-            bool ok = Vfx.SlashFollowing(SlashFxKind.SlashB, transform.position, transform.rotation, SlashScale * size, Vfx.Accent, transform);
-            if (ok) Vfx.SlashFollowing(SlashFxKind.SlashB, transform.position, transform.rotation, SlashScale * size, Vfx.Accent, transform, true);
+            bool ok = Vfx.SlashFollowing(SlashFxKind.Ink, transform.position, transform.rotation, SlashScale * size, null, transform);
+            if (ok) Vfx.SlashFollowing(SlashFxKind.Ink, transform.position, transform.rotation, SlashScale * size, null, transform, true);
             return ok;
         }
 
@@ -294,18 +284,14 @@ namespace KingLastPiece
 
         void Update()
         {
-            if (owner == null) { Destroy(gameObject); return; }
-            if (bossCounterWave)
+            if (owner == null || counterTarget == null || counterTarget.IsDead || !counterTarget.Targetable) { Destroy(gameObject); return; }
+            Vector3 toward = counterTarget.FlatPos - new Vector3(transform.position.x, 0f, transform.position.z);
+            if (toward.sqrMagnitude > 0.01f)
             {
-                if (counterTarget == null || counterTarget.IsDead || !counterTarget.Targetable) { Destroy(gameObject); return; }
-                Vector3 toward = counterTarget.FlatPos - new Vector3(transform.position.x, 0f, transform.position.z);
-                if (toward.sqrMagnitude > 0.01f)
-                {
-                    dir = toward.normalized;
-                    transform.rotation = Quaternion.LookRotation(dir);
-                }
+                dir = toward.normalized;
+                transform.rotation = Quaternion.LookRotation(dir);
             }
-            float step = (bossCounterWave ? BossCounterSpeed : Speed) * Time.deltaTime;
+            float step = Speed * Time.deltaTime;
             travelled += step;
             transform.position += dir * step;
             float p = Mathf.Clamp01(travelled / reach);
@@ -316,6 +302,15 @@ namespace KingLastPiece
             {
                 slashTimer -= Time.deltaTime;
                 if (slashTimer <= 0f && p < 0.7f) { slashTimer = SlashEvery; Slash(); }
+                // Ink marks left hanging along the path (not riding along), tilted and flipped at random.
+                inkMarkTimer -= Time.deltaTime;
+                if (inkMarkTimer <= 0f)
+                {
+                    inkMarkTimer = InkMarkEvery;
+                    var roll = Quaternion.Euler(0f, 0f, Random.Range(-35f, 35f));
+                    Vfx.Slash(SlashFxKind.Ink, transform.position, transform.rotation * roll, InkMarkScale * size, null,
+                        mirror: Random.value < 0.5f);
+                }
             }
             else
             {
@@ -328,30 +323,25 @@ namespace KingLastPiece
             {
                 sparkTimer = 0.035f;
                 Vector3 side = Vector3.Cross(Vector3.up, dir) * Random.Range(-HalfWidth, HalfWidth) * size;
-                Effects.Sparks(transform.position + side, Vfx.Accent, 1, 4f);
+                Effects.Sparks(transform.position + side, Vfx.Counter, 1, 4f);
             }
 
-            float width = HalfWidth * size * Mathf.Lerp(0.8f, 1.2f, p);
             Vector3 flat = new Vector3(transform.position.x, 0f, transform.position.z);
             Vector3 right = Vector3.Cross(Vector3.up, dir);
-            if (bossCounterWave)
+            // The counter wave cuts through every piece on its way to the dodged one.
+            float cutWidth = Balance.D.counter.rangedHalfWidth;
+            foreach (var e in GameManager.Instance.Enemies.ToArray())
             {
-                if ((counterTarget.FlatPos - flat).magnitude <= counterTarget.Radius + 0.6f)
-                {
-                    owner.BossCounterStrike(counterTarget, transform.position);
-                    Destroy(gameObject);
-                    return;
-                }
+                if (e == null || e == counterTarget || e.IsDead || !e.Targetable || struck.Contains(e)) continue;
+                if (!Crosses(e, flat, right, cutWidth)) continue;
+                struck.Add(e);
+                owner.BossCounterStrike(e, transform.position, false);
             }
-            else
+            if ((counterTarget.FlatPos - flat).magnitude <= counterTarget.Radius + 0.6f)
             {
-                foreach (var e in GameManager.Instance.Enemies.ToArray())
-                {
-                    if (e == null || e.IsDead || !e.Targetable || struck.Contains(e)) continue;
-                    if (!Crosses(e, flat, right, width)) continue;
-                    struck.Add(e);
-                    owner.SwordWaveStrike(e, transform.position);
-                }
+                owner.BossCounterStrike(counterTarget, transform.position);
+                Destroy(gameObject);
+                return;
             }
             if (travelled >= reach) Destroy(gameObject);
         }
@@ -374,7 +364,7 @@ namespace KingLastPiece
         /// A flat crescent facing up, bulging forward (+Z): radius 1 at the middle, thick there and tapering to points at
         /// both horns. U runs along the arc (the streak texture lies along it), V across.
         /// </summary>
-        static Mesh BuildCrescent(int segments)
+        internal static Mesh BuildCrescent(int segments)
         {
             const float Arc = 140f, Thick = 0.32f;
             var verts = new Vector3[(segments + 1) * 2];

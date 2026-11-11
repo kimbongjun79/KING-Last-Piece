@@ -33,9 +33,10 @@ namespace KingLastPiece
 
         void Start() => Fit();
 
-        public void Fit()
+        /// <param name="boardHalf">The board half-width to fit (default: the live board's); edit-time bakes pass the 무쌍 board's.</param>
+        public void Fit(float? boardHalf = null)
         {
-            float board = GameManager.BoardHalf;
+            float board = boardHalf ?? GameManager.BoardHalf;
             float k = Mathf.Max(1f, (board + margin) / Mathf.Max(0.01f, baseHalf));
             float width = baseHalf * 2f, depth = baseHalf * 2f;
             if (model != null)

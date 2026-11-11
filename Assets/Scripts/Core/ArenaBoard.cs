@@ -74,6 +74,44 @@ namespace KingLastPiece
             }
 
             // Frame rails hug the new edge; the physics top and the pillars ring move out with it.
+            FitEdge();
+            MovePillars(Mathf.Max(15f, GameManager.BoardHalf + 7f));
+            // The classroom's chess table (EndlessMode) widens with the board.
+            var table = FindFirstObjectByType<ChessTableFit>();
+            if (table != null) table.Fit();
+            var ambience = FindFirstObjectByType<ClassroomAmbience>();
+            if (ambience != null) ambience.CalmTheBoard();   // the new ring of squares too
+            BoardFx.Register(Grid);
+        }
+
+        /// <summary>
+        /// Lays the baked 8×8 out at the current square size (<see cref="GameManager.TileSize"/>): square spacing and width,
+        /// then the frame, the physics top and the reflection probe's box. A no-op at the baked size.
+        /// </summary>
+        public void FitTiles()
+        {
+            float tile = GameManager.TileSize;
+            if (Mathf.Approximately(tile, GameManager.BaseTileSize)) return;   // the baked layout already
+            for (int i = 0; i < squares.Length; i++)
+            {
+                var sq = squares[i];
+                if (sq == null) continue;
+                int f = i / 8, r = i % 8;
+                sq.localPosition = new Vector3((f - 3.5f) * tile, sq.localPosition.y, (r - 3.5f) * tile);
+                sq.localScale = new Vector3(tile, sq.localScale.y, tile);
+            }
+            FitEdge();
+            var probe = GetComponentInChildren<ReflectionProbe>(true);
+            if (probe != null)
+            {
+                float size = GameManager.BoardHalf * 2f + 2f;
+                probe.size = new Vector3(size, probe.size.y, size);
+            }
+        }
+
+        /// <summary>Frame rails hug the board's edge; the physics top covers the board.</summary>
+        void FitEdge()
+        {
             float half = GameManager.BoardHalf, edge = half + 0.35f, len = half * 2f + 1.4f;
             foreach (var t in GetComponentsInChildren<Transform>(true))
             {
@@ -89,13 +127,6 @@ namespace KingLastPiece
                         break;
                 }
             }
-            MovePillars(Mathf.Max(15f, half + 7f));
-            // The classroom's chess table (EndlessMode) widens with the board.
-            var table = FindFirstObjectByType<ChessTableFit>();
-            if (table != null) table.Fit();
-            var ambience = FindFirstObjectByType<ClassroomAmbience>();
-            if (ambience != null) ambience.CalmTheBoard();   // the new ring of squares too
-            BoardFx.Register(Grid);
         }
 
         void MovePillars(float radius)

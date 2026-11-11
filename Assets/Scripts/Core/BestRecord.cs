@@ -3,7 +3,8 @@ using UnityEngine;
 namespace KingLastPiece
 {
     /// <summary>
-    /// The 무쌍 mode's best run on this machine (PlayerPrefs): the longest time survived, then the higher level.
+    /// The 무쌍 mode's best run on this machine (PlayerPrefs): a clear (the 체스메가트론 taken) beats any run that fell —
+    /// the faster clear first; otherwise the longest time survived, then more pieces taken.
     /// Saved when a run ends; shown on the title and flagged on the results screen when beaten.
     /// </summary>
     public static class BestRecord
@@ -16,17 +17,22 @@ namespace KingLastPiece
         public static float Damage => PlayerPrefs.GetFloat(Key + "Damage", 0f);
         public static int Kills => PlayerPrefs.GetInt(Key + "Kills", 0);
         public static string Date => PlayerPrefs.GetString(Key + "Date", "");
+        /// <summary>The best run is a clear (the 체스메가트론 taken).</summary>
+        public static bool Cleared => PlayerPrefs.GetInt(Key + "Cleared", 0) > 0;
 
         /// <summary>Records a finished run; true when it is the new best.</summary>
-        public static bool Submit(float survived, int level, float damage, int kills)
+        public static bool Submit(float survived, int level, float damage, int kills, bool cleared)
         {
-            // Longer survived, then more pieces taken (as the online ranking).
-            bool better = !Exists || survived > Time + 0.5f || (Mathf.Abs(survived - Time) <= 0.5f && kills > Kills);
+            bool better = !Exists
+                || (cleared && !Cleared)
+                || (cleared && Cleared && survived < Time - 0.5f)
+                || (!cleared && !Cleared && (survived > Time + 0.5f || (Mathf.Abs(survived - Time) <= 0.5f && kills > Kills)));
             if (!better) return false;
             PlayerPrefs.SetFloat(Key + "Time", survived);
             PlayerPrefs.SetInt(Key + "Level", level);
             PlayerPrefs.SetFloat(Key + "Damage", damage);
             PlayerPrefs.SetInt(Key + "Kills", kills);
+            PlayerPrefs.SetInt(Key + "Cleared", cleared ? 1 : 0);
             PlayerPrefs.SetString(Key + "Date", System.DateTime.Now.ToString("yyyy.MM.dd"));
             PlayerPrefs.Save();
             return true;
