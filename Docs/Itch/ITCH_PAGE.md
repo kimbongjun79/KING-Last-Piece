@@ -39,7 +39,7 @@
 | 용도 | 파일 | 규격 |
 |---|---|---|
 | Cover image | `cover_630x500.png` | 630×500 (315:250), 3 MB 이하 |
-| Screenshots (3~5장) | `screenshots/01~05_*.jpg` | 1920×1080 JPG, 각 0.3 MB |
+| Screenshots (3\~5장) | `screenshots/01~05_*.jpg` | 1920×1080 JPG, 각 0.3 MB |
 | 배너 (Edit theme ▸ Banner) | `banner_960x300.png` | 960×300 |
 | 본문 GIF (설명에 삽입) | `gifs/normal_mode.gif`, `gifs/musou_horde.gif`, `gifs/megatron_boss.gif` | 540×304, 각 3 MB 이하 |
 

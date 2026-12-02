@@ -310,7 +310,7 @@ Chess pieces fighting in a dark marble hall. Pieces are carved marble, stone and
 Chess pieces fighting in a dark marble hall. Pieces are carved marble, stone and ebony; no metal blades (the King strikes with his whole body). Punchy, clean, slightly stylized game SFX; dry with a short stone-hall reverb tail. Elegant calm classical theme, solo piano and strings, regal and mysterious, chess game title screen in a dark marble hall, seamless loop. About 90 seconds.
 ```
 
-### BGM_Battle — 전투 1~9라운드
+### BGM_Battle — 전투 1\~9라운드
 2D · 루프 · 1개 · 120초 · `BGM_Battle.wav` · 참조 `refs/BGM_Battle.jpg`
 ```
 Chess pieces fighting in a dark marble hall. Pieces are carved marble, stone and ebony; no metal blades (the King strikes with his whole body). Punchy, clean, slightly stylized game SFX; dry with a short stone-hall reverb tail. Driving orchestral battle music, staccato strings and percussion, dark royal court, energetic, seamless loop. About 120 seconds.

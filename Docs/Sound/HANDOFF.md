@@ -49,7 +49,7 @@
 Assets/Audio/<folder>/<id>_<NN>.wav     # NN = 01, 02, ... (variations 개수만큼)
 Assets/Audio/<folder>/<id>.wav          # loop: true 이거나 variations: 1 인 항목
 ```
-예) `HIT_Light` (variations 5) → `Assets/Audio/SFX/Hit/HIT_Light_01.wav` ~ `HIT_Light_05.wav`
+예) `HIT_Light` (variations 5) → `Assets/Audio/SFX/Hit/HIT_Light_01.wav` \~ `HIT_Light_05.wav`
 예) `BGM_Boss` → `Assets/Audio/BGM/BGM_Boss.wav`
 
 - 형식: WAV, 48 kHz, 피크 -1 dB 정규화, 앞뒤 무음 제거

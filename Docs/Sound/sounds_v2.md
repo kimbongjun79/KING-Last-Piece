@@ -11,14 +11,14 @@
 
 | 카테고리 | 선형 게인 | 역할 |
 |---|---|---|
-| 음악 (스팅어 포함) | **1.0** | 분위기·상황을 받친다. 효과음 가독성을 위해 2~4 kHz를 -2~5 dB 비움 |
-| 효과음 (+UI) | **0.75** | 선명하되 음악을 가리지 않는다. 호드 반복음은 gainDb 로 -6~-10 dB 추가 트림 |
+| 음악 (스팅어 포함) | **1.0** | 분위기·상황을 받친다. 효과음 가독성을 위해 2\~4 kHz를 -2\~5 dB 비움 |
+| 효과음 (+UI) | **0.75** | 선명하되 음악을 가리지 않는다. 호드 반복음은 gainDb 로 -6\~-10 dB 추가 트림 |
 | 폴리 | **0.45** | 동작을 받치되 시선을 끌지 않는다 (발소리·미끄러짐·구르기, 천 소리 없음) |
 | 앰비언스 | **0.25** | 은은한 공간감 (노을 교실 룸톤 / 대리석 홀) |
 
 - 최종 볼륨 = 카테고리 게인 × 10^(gainDb/20) × 옵션 슬라이더. 옵션 "음악" 슬라이더 = 음악+앰비언스, "효과음" 슬라이더 = sfx+ui+폴리.
 - 일반적인 음악 덕킹은 하지 않음(음악이 항상 위). 예외: QUEEN_Intro·GAME_FinalRound 때 음악 -3 dB 1.5초, 킹덤(시간 정지)/슬로모/일시정지 중 음악·앰비언스 로우패스+ -4 dB.
-- 3D: 모노, 최소 6 m ~ 최대 45 m, 동시 24보이스, P3부터 스틸(P1은 절대 스틸 안 함). 3D 폴리/적 소리는 카메라 20 m 밖이면 컷.
+- 3D: 모노, 최소 6 m \~ 최대 45 m, 동시 24보이스, P3부터 스틸(P1은 절대 스틸 안 함). 3D 폴리/적 소리는 카메라 20 m 밖이면 컷.
 - 피치 ±5%·볼륨 ±1 dB 랜덤은 SFX/폴리만. 음악·스팅어·루프는 랜덤 없음.
 
 ## 2. 음악 전환 (상황별)
@@ -31,7 +31,7 @@
 | 퀸 5/10/15분 | BGM_Boss | 이전 곡 1.5초 페이드, QUEEN_Death 2초 뒤 평상시로 복귀 |
 | 체스메가트론 20분 | BGM_Megatron 🆕 | 격파 시 1초 페이드 → GAME_Victory → BGM_Results |
 | 사망 | GAME_Defeat → BGM_Results 🆕 | 스팅어 끝나고 2초 페이드인 |
-| 클래식 모드 | AMB_Hall + BGM_Hall_Battle 🆕 (1~9R), BGM_Boss (마지막) | 라운드 클리어 스팅어 후 재시작 |
+| 클래식 모드 | AMB_Hall + BGM_Hall_Battle 🆕 (1\~9R), BGM_Boss (마지막) | 라운드 클리어 스팅어 후 재시작 |
 | 연습장 | AMB_Hall + BGM_Practice | — |
 
 
@@ -44,7 +44,7 @@
 | BGM_Battle_Rising 🆕 | 무쌍 전투 (압박 상승) | 무쌍에서 패턴·진형이 활성화된 압박 구간(RisingPressure, 150초 주기 중 앞 90초)과 진형 예고 직후. | 90s 🔁 | 루프 | P1 | 2D · 0 dB |
 | BGM_Boss | 퀸 보스 음악 | 퀸 등장(무쌍 5/10/15분, 클래식 마지막 라운드). 코드 호출 위치: SpawnBoss, StartWave(boss). | 100s 🔁 | 루프 | P1 | 2D · 0 dB |
 | BGM_Megatron 🆕 | 체스메가트론 최종 보스 음악 | 무쌍 20분 체스메가트론 등장부터 격파까지. | 120s 🔁 | 루프 | P1 | 2D · 0 dB |
-| BGM_Hall_Battle 🆕 | 클래식 모드 홀 전투 음악 | 클래식(노말) 모드 1~9라운드, 어두운 대리석 홀. | 90s 🔁 | 루프 | P2 | 2D · 0 dB |
+| BGM_Hall_Battle 🆕 | 클래식 모드 홀 전투 음악 | 클래식(노말) 모드 1\~9라운드, 어두운 대리석 홀. | 90s 🔁 | 루프 | P2 | 2D · 0 dB |
 | BGM_Practice | 연습장 음악 | 연습장(Practice) 모드 첫 프레임. | 60s 🔁 | 루프 | P3 | 2D · 0 dB |
 | BGM_Results 🆕 | 결과 화면 음악 | 무쌍 결과/사망/승리 화면. 스팅어(GAME_Victory/GAME_Defeat)가 끝나면 이어서. | 60s 🔁 | 루프 | P2 | 2D · 0 dB |
 | GAME_Victory | 최종 승리 스팅어 | 무쌍 메가트론 격파 / 클래식 최종 클리어 시 1회. 재생 중 현재 BGM은 이미 정지. | 5s | 1 | P1 | 2D · 0 dB · 동시 1 |
@@ -132,7 +132,7 @@
 | SPD_SonicBoom ➕ | 소닉붐 | 속도 아이템 음속 돌파 충격파. | 0.7s | 1 | P2 | 3D · -3 dB · ≤2/초 · 동시 1 |
 | ITM_OrbitSeat 🆕 | 공전 탄환 안착 클릭 | 공전 탄환이 부채꼴 슬롯에 안착할 때(탄환마다, 발당 피치 상승). | 0.12s | 1 | P2 | 3D · -8 dB · ≤8/초 · 동시 3 |
 | PAT_CannonFire 🆕 | 포대 발사 | 무쌍 포대(Battery) 패턴: 차선 발사(LaneBlast) 순간. | 1s | 1 | P2 | 3D · -2 dB · ≤2/초 · 동시 2 |
-| PAT_ShellIncoming 🆕 | 포격 낙하 예고 | 무쌍 포격(Bombardment) 포탄 발사~낙하(BombardWarn 동안). 착지는 기존 IMP_GroundCrack/IMP_BoardRipple. | 1.5s | 1 | P2 | 3D · -4 dB · ≤3/초 · 동시 2 |
+| PAT_ShellIncoming 🆕 | 포격 낙하 예고 | 무쌍 포격(Bombardment) 포탄 발사\~낙하(BombardWarn 동안). 착지는 기존 IMP_GroundCrack/IMP_BoardRipple. | 1.5s | 1 | P2 | 3D · -4 dB · ≤3/초 · 동시 2 |
 | EN_Spawn | 기물 등장 | 기물이 판에 놓임. 호드 보충 시 초당 여러 번 → 매우 작게. | 0.55s | 1 | P1 | 3D · -9 dB · ≤4/초 · 동시 3 |
 | EN_Windup | 공격 예비 동작 | 적 공격 준비(적색 발광). 전투 가독성용으로 또렷하게. | 0.75s | 1 | P1 | 3D · -5 dB · ≤5/초 · 동시 3 |
 | EN_Telegraph | 공격 범위 경고 | 공격 범위 표시 생성. | 0.5s | 1 | P2 | 3D · -8 dB · ≤4/초 · 동시 2 |
@@ -189,7 +189,7 @@
 | BGM_Battle_Rising | 시작: MusouDirector.RisingPressure가 true가 되는 순간 BGM_Battle에서 4초 크로스페이드(같은 재생 위치 유지). 정지: RisingPressure false / 보스 등장 시 페이드. | MusouDirector.Update에서 RisingPressure 변화 시 Sfx.Play("BGM_Battle_Rising") 또는 Sfx.Play("BGM_Battle") 호출 (음악 매니저가 크로스페이드). |
 | BGM_Megatron | 시작: SpawnMegatron(GAME_FinalRound 직후). 정지: 메가트론 격파 시 즉시 페이드아웃 1초 → GAME_Victory 스팅어. | MusouDirector.SpawnMegatron의 Sfx.Play("BGM_Boss")를 "BGM_Megatron"으로 교체. |
 | BGM_Hall_Battle | 시작: 클래식 라운드 시작(StartWave, 보스 아님). 정지: 라운드 클리어(GAME_RoundClear) 시 페이드아웃, 다음 라운드에서 재시작. | GameManager.cs:253 Sfx.Play(boss ? "BGM_Boss" : "BGM_Battle") → "BGM_Hall_Battle". |
-| BGM_Results | 시작: GameState.Dead 또는 Victory 진입 후 스팅어 길이(4~5초) 뒤 2초 페이드인. 정지: 타이틀/재시작 시 페이드아웃. | GameManager.OnPlayerDied / 승리 분기에서 스팅어 후 Sfx.Play("BGM_Results") (음악 매니저가 지연 처리). |
+| BGM_Results | 시작: GameState.Dead 또는 Victory 진입 후 스팅어 길이(4\~5초) 뒤 2초 페이드인. 정지: 타이틀/재시작 시 페이드아웃. | GameManager.OnPlayerDied / 승리 분기에서 스팅어 후 Sfx.Play("BGM_Results") (음악 매니저가 지연 처리). |
 | AMB_Classroom | 시작: StartMusou(AMB_Hall 크로스페이드 교체). 정지: 타이틀 복귀/클래식 시작. | GameManager.StartMusou에 Sfx.Play("AMB_Classroom") 추가, 무쌍일 땐 첫 프레임 AMB_Hall 호출 생략. |
 | MEGA_Step | 다리가 착지할 때마다 원샷 (중지 없음). | ChessMegatron.Rig.cs:775 Sfx.Play("KNIGHT_Hop", planted[l]) → "MEGA_Step". |
 | ITM_OrbitSeat | 탄환 안착마다 원샷. k번째 발은 피치 +k*0.5반음. | OrbitBullets.cs:893 Sfx.Play("UI_Hover", fx.P.FlatPos) → "ITM_OrbitSeat" (UI_Hover를 전투 효과로 재사용하던 것을 분리). |
