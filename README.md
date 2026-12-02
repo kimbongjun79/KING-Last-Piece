@@ -2,7 +2,7 @@
 
 > 마지막 남은 흰 킹이 되어, 체스의 이동 규칙으로 공격해 오는 흑색 기물들과 싸우는 1인용 실시간 액션 게임입니다.
 
-[Release v1.0.0](https://github.com/kimbongjun79/KING-Last-Piece/releases/tag/v1.0.0) · [시연 영상](https://github.com/kimbongjun79/KING-Last-Piece/releases/download/v1.0.0/KLP_Promo_Gameplay_KR.mp4)
+[Release v1.0.0](https://github.com/kimbongjun79/KING-Last-Piece/releases/tag/v1.0.0) · [itch.io](https://snailhouse-99.itch.io/chess-king) · [시연 영상](https://github.com/kimbongjun79/KING-Last-Piece/releases/download/v1.0.0/KLP_Promo_Gameplay_KR.mp4)
 
 ---
 
@@ -233,7 +233,7 @@ flowchart TD
 ## 배포
 
 - **GitHub Release**: [v1.0.0](https://github.com/kimbongjun79/KING-Last-Piece/releases/tag/v1.0.0)에 Windows 실행 패키지와 시연 영상을 제공합니다.
-- **itch.io**: 페이지용 소개문·이미지·스크린샷을 [`Docs/Itch`](Docs/Itch)에 준비했으며, 업로드 예정입니다.
+- **itch.io**: [snailhouse-99.itch.io/chess-king](https://snailhouse-99.itch.io/chess-king)에서 Windows 버전을 내려받을 수 있습니다(한국어·영어 소개, 개발 중 상태). 페이지 자료 원본은 [`Docs/Itch`](Docs/Itch)에 있습니다.
 
 ## 크레딧
 
