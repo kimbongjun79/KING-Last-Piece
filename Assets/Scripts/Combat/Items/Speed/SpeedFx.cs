@@ -10,13 +10,13 @@ namespace KingLastPiece
     /// One runner lives across scenes and only acts in the 무쌍 mode while a run is being played.
     /// <list type="bullet">
     /// <item>Tiers by attack speed (<see cref="Tier"/>): 150% cyan slashes and a longer cyan crown trail, wind at the feet;
-    /// 200% a magenta trail beside the cyan one (chromatic fringe) and a touch of chromatic aberration; 250% green and magenta
+    /// 200% a magenta trail beside the cyan one (chromatic fringe) and a touch of chromatic aberration; 250% cyan and magenta
     /// silhouettes trail the King and the world loses some colour; 300% a sonic ring on every swing, a slight lens warp and a
     /// wider view.</item>
-    /// <item>Sandevistan look (오버드라이브, 불릿 타임): the world desaturates, the King's ghosts stay in colour
+    /// <item>Sandevistan look (킹데비스탄, 오버 드라이브's afterimages): the world desaturates, the King's ghosts stay in colour
     /// (<see cref="RequestSandevistan"/>, <see cref="RequestGhosts"/>).</item>
-    /// <item>Afterimage ghosts: the King's meshes replayed a few hundredths of a second late, in green / magenta.</item>
-    /// <item>Delayed copy blows (<see cref="Echo"/>) and expanding sonic rings (<see cref="SonicRing"/>) on the King's clock.</item>
+    /// <item>Afterimage ghosts: the King's meshes replayed a few hundredths of a second late, in cyan / magenta.</item>
+    /// <item>Delayed copy blows (<see cref="Echo"/>) and cinematic sound-barrier breaks (<see cref="SonicRing"/>).</item>
     /// <item>A screen flash on the post volume (<see cref="Flash"/>).</item>
     /// </list>
     /// Screen-space parts (edge speed lines, combo counter, damage waterfall) are drawn by the HUD.
@@ -35,8 +35,19 @@ namespace KingLastPiece
 
         public static readonly Color Cyan = new Color(0.35f, 1f, 1f);
         public static readonly Color Magenta = new Color(1f, 0.3f, 0.9f);
-        public static readonly Color GhostGreen = new Color(0.3f, 1.35f, 0.55f, 0.6f);
+        public static readonly Color GhostCyan = new Color(0.35f, 1.35f, 1.35f, 0.6f);
         public static readonly Color GhostMagenta = new Color(1.35f, 0.3f, 1.15f, 0.6f);
+        /// <summary>The plain attack-speed blur (no item): pale cyan-white, so the items' coloured ghosts stay distinct.</summary>
+        public static readonly Color GhostPale = new Color(0.95f, 1.3f, 1.45f, 0.35f);
+        // Speed-tree palette: bright active flashes, dim cooldowns and pale cyan wind.
+        public static readonly Color CyanFlash = new Color(0.7f, 1.8f, 2f);
+        public static readonly Color MagentaFlash = new Color(1.8f, 0.55f, 1.65f);
+        public static readonly Color FinisherFlash = new Color(1.4f, 2f, 2.1f);
+        public static readonly Color MagentaDim = new Color(0.48f, 0.2f, 0.44f);
+        public static readonly Color WindEmission = new Color(1.4f, 1.8f, 1.9f);
+        public static readonly Color WindParticle = new Color(0.75f, 0.97f, 1f, 0.55f);
+        /// <summary>The Sandevistan world tint: Cyberpunk's sickly yellow-green over the greyed world.</summary>
+        public static readonly Color WorldFilter = new Color(0.92f, 1f, 0.82f);
 
         /// <summary>Tier of an attack speed (1 = 100%).</summary>
         public static int TierOf(float attackSpeed) =>
@@ -45,7 +56,7 @@ namespace KingLastPiece
         // Per-frame requests from effects (made during the King's Update, used by the next frame's runner, then cleared).
         static float sandevistanRequest, sandevistanUsed;
         static int ghostRequest, ghostUsed;
-        static float flash;
+        static float flash, sonicRemaining, sonicStrength;
 
         /// <summary>This frame: the world desaturates by <paramref name="level"/> (0–1); the strongest request wins.</summary>
         public static void RequestSandevistan(float level) => sandevistanRequest = Mathf.Max(sandevistanRequest, Mathf.Clamp01(level));
@@ -86,40 +97,30 @@ namespace KingLastPiece
             });
         }
 
-        // ---------------------------------------------------------------- sonic rings
+        // ---------------------------------------------------------------- sonic shockfront
 
-        sealed class Ring
+        /// <summary>A harmless, rate-limited sound-barrier break; also used by the 300% generic speed look.</summary>
+        public static void SonicRing(Vector3 center, float radius)
         {
-            public PlayerController p;
-            public Vector3 center;
-            public float radius, t, duration, damage;
-            public readonly HashSet<EnemyBase> hit = new HashSet<EnemyBase>();
+            if (runner == null || !SonicShockfront.Burst(center, radius)) return;
+            SonicPulse(1f);
+            Sfx.Play("SPD_SonicBoom", center);
         }
 
-        static readonly List<Ring> rings = new List<Ring>();
-        static readonly Stack<Ring> ringPool = new Stack<Ring>();
-
-        /// <summary>
-        /// A sonic-boom ring bursting out of <paramref name="center"/> to <paramref name="radius"/>: pale shock rings on the
-        /// board and, with <paramref name="damage"/> &gt; 0, a Derived blow ("sonic_boom") on every piece it sweeps over once.
-        /// </summary>
-        public static void SonicRing(PlayerController p, Vector3 center, float radius, float damage)
+        /// <summary>Short camera crack, white flash and radial lens/fringe impulse, Endless only.</summary>
+        public static void SonicPulse(float strength)
         {
-            center.y = 0f;
-            const float duration = 0.22f;
-            Effects.Wave(center, radius, new Color(0.8f, 0.97f, 1f), duration * 1.6f, 2);
-            Effects.Shockwave(center, radius * 0.45f, new Color(0.7f, 0.95f, 1f), duration);
-            Sfx.Play("SPD_SonicBoom", center);
-            if (damage <= 0f || p == null) return;
-            var r = ringPool.Count > 0 ? ringPool.Pop() : new Ring();
-            r.p = p;
-            r.center = center;
-            r.radius = radius;
-            r.t = 0f;
-            r.duration = duration;
-            r.damage = damage;
-            r.hit.Clear();
-            rings.Add(r);
+            var g = GameManager.Instance;
+            if (runner == null || g == null || !g.MusouItems || g.State != GameManager.GameState.Playing ||
+                g.Player == null || g.Player.IsDead || g.PlayerDeltaTime <= 0f || sonicRemaining > 0f) return;
+            sonicStrength = Mathf.Clamp01(strength);
+            sonicRemaining = 0.38f;
+            Flash(0.75f * sonicStrength);
+            if (g.Rig != null)
+            {
+                g.Rig.Surge(0.95f * sonicStrength);
+                g.Rig.Shake(0.12f * sonicStrength);
+            }
         }
 
         // ---------------------------------------------------------------- runner
@@ -135,10 +136,8 @@ namespace KingLastPiece
             KingClock = 0f;
             sandevistanRequest = sandevistanUsed = 0f;
             ghostRequest = ghostUsed = 0;
-            flash = 0f;
+            flash = sonicRemaining = sonicStrength = 0f;
             echoes.Clear();
-            rings.Clear();
-            ringPool.Clear();
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -148,11 +147,12 @@ namespace KingLastPiece
             var go = new GameObject("Speed Fx");
             DontDestroyOnLoad(go);
             runner = go.AddComponent<SpeedFx>();
+            go.AddComponent<SonicShockfront>();
+            go.AddComponent<LightspeedClones>();
         }
 
         PlayerController player;
-        Transform body, crownAnchor;
-        TrailRenderer cyanTrail, magentaTrail;
+        Transform body;
         ParticleSystem wind;
         Vector3 lastPos;
         bool moving;
@@ -161,7 +161,7 @@ namespace KingLastPiece
         {
             var g = GameManager.Instance;
             var p = g != null ? g.Player : null;
-            bool active = p != null && g.IsEndless && g.State == GameManager.GameState.Playing && !p.IsDead;
+            bool active = p != null && g.MusouItems && g.State == GameManager.GameState.Playing && !p.IsDead;
             float dt = active ? g.PlayerDeltaTime : 0f;
             KingClock += dt;
 
@@ -178,7 +178,6 @@ namespace KingLastPiece
             if (!active)
             {
                 echoes.Clear();
-                ReleaseRings();
                 SetWorldFx(false);
                 UpdatePost(0f, Time.unscaledDeltaTime);
                 return;
@@ -188,23 +187,54 @@ namespace KingLastPiece
             moving = dt > 0f && (pos - lastPos).sqrMagnitude > (0.6f * dt) * (0.6f * dt);
             lastPos = pos;
 
-            // Slash colour: cyan from 150%, the overdrive's green over it.
-            if (sandevistanUsed >= 0.99f) p.TintSlashes(new Color(0.5f, 1f, 0.65f), 5);
+            // Slash colour: cyan from 150%, magenta during overdrive.
+            if (sandevistanUsed >= 0.99f) p.TintSlashes(Magenta, 5);
             else if (Tier >= 1) p.TintSlashes(Cyan, Tier);
 
             // 300%+: a slightly wider view while swinging.
             if (Tier >= 4 && p.IsAttacking && g.Rig != null) g.Rig.Surge(0.35f);
 
+            SandevistanLook(p);
             UpdateEchoes();
-            UpdateRings(dt);
             SetWorldFx(true);
             UpdatePost(dt, Time.unscaledDeltaTime);
+        }
+
+        // ---------------------------------------------------------------- Sandevistan (오버 드라이브's afterimages)
+
+        const float TrailEvery = 0.03f, TrailLife = 0.45f;
+        float trailClock;
+
+        /// <summary>오버 드라이브 with afterimages earned by its streak: the Sandevistan look replaces its plain ghosts.</summary>
+        public static bool Sandevistan(PlayerController p) => p != null && LightspeedCrown.Count(p) > 0;
+
+        /// <summary>The Sandevistan spectrum at <paramref name="hue"/> (0–1 runs cyan → green → yellow → magenta → cyan).</summary>
+        public static Color Spectrum(float hue, float alpha)
+        {
+            Color c = Color.HSVToRGB(Mathf.Repeat(0.5f - hue * 0.85f, 1f), 0.75f, 1f) * 1.6f;
+            c.a = alpha;
+            return c;
+        }
+
+        /// <summary>
+        /// Cyberpunk's Sandevistan: while the King moves or swings, an afterimage every 0.03 s in a colour drifting through
+        /// the spectrum, lingering ~0.45 s; while he swings, the world greys toward yellow-green (deeper at higher speed).
+        /// </summary>
+        void SandevistanLook(PlayerController p)
+        {
+            if (!Sandevistan(p) || body == null) return;
+            if ((moving || p.IsAttacking) && KingClock - trailClock >= TrailEvery)
+            {
+                trailClock = KingClock;
+                AfterimageFx.Snapshot(body, Spectrum(KingClock * 0.9f, 0.45f), TrailLife);
+            }
+            if (p.IsAttacking) RequestSandevistan(Mathf.Lerp(0.3f, 0.8f, Mathf.InverseLerp(1.5f, 5f, SpeedLevel)));
         }
 
         void LateUpdate()
         {
             var g = GameManager.Instance;
-            if (player == null || body == null || g == null || !g.IsEndless) return;
+            if (player == null || body == null || g == null || !g.MusouItems) return;
             if (g.State != GameManager.GameState.Playing && g.State != GameManager.GameState.WaveClear) return;
             Record();
             DrawGhosts();
@@ -214,8 +244,7 @@ namespace KingLastPiece
         {
             if (player != null) player.OnComboStep -= ComboStepped;
             player = p;
-            body = crownAnchor = null;
-            cyanTrail = magentaTrail = null;
+            body = null;
             wind = null;
             parts.Clear();
             framesRecorded = 0;
@@ -224,39 +253,20 @@ namespace KingLastPiece
             lastPos = p.FlatPos;
             body = p.transform.Find("Body");
             if (body == null) return;
-            // The (retired) crown trail's transform is the crown anchor the King's own effects use.
-            var trails = body.GetComponentsInChildren<TrailRenderer>(true);
-            crownAnchor = trails.Length > 0 ? trails[0].transform : body;
-            cyanTrail = MakeTrail("Speed Trail Cyan", Vector3.zero, Cyan * 3.2f);
-            magentaTrail = MakeTrail("Speed Trail Magenta", new Vector3(0.12f, -0.04f, 0f), Magenta * 3.2f);
             wind = MakeWind(p.transform);
         }
 
-        /// <summary>300%+: every light swing bursts a sonic ring (just the look; 소닉 붐 makes its own, damaging one).</summary>
+        /// <summary>300%+: light swings break the sound barrier (at most every 0.8 s); 소닉 붐 holders pulse at buff milestones.</summary>
         void ComboStepped(int step, int length)
         {
-            if (Tier < 4 || player == null || player.Has("sonic_boom")) return;
-            SonicRing(player, player.FlatPos, 2.2f * player.EffectiveStats.attackRange, 0f);
+            if (Tier < 4 || player == null || KingClock < nextRing) return;
+            nextRing = KingClock + 0.8f;
+            SonicRing(player.FlatPos, 2.2f * player.AttackRange);
         }
 
-        // ---------------------------------------------------------------- trails and wind
+        float nextRing;
 
-        TrailRenderer MakeTrail(string name, Vector3 offset, Color emission)
-        {
-            var go = new GameObject(name);
-            go.transform.SetParent(crownAnchor, false);
-            go.transform.localPosition = offset;
-            var tr = go.AddComponent<TrailRenderer>();
-            tr.time = 0.22f;
-            tr.minVertexDistance = 0.04f;
-            tr.widthMultiplier = 0.32f;
-            tr.widthCurve = new AnimationCurve(new Keyframe(0f, 1f), new Keyframe(1f, 0f));
-            tr.sharedMaterial = MaterialLib.Get(Color.black, 0f, 0f, emission);
-            tr.shadowCastingMode = ShadowCastingMode.Off;
-            tr.receiveShadows = false;
-            tr.emitting = false;
-            return tr;
-        }
+        // ---------------------------------------------------------------- wind
 
         static Material windMaterial;
 
@@ -267,7 +277,7 @@ namespace KingLastPiece
                 var shader = Resources.Load<Shader>("Shaders/DustMote");
                 if (shader == null) return null;
                 windMaterial = new Material(shader) { name = "Speed Wind", hideFlags = HideFlags.HideAndDontSave };
-                windMaterial.SetColor("_Color", new Color(1.4f, 1.8f, 1.9f, 1f));
+                windMaterial.SetColor("_Color", WindEmission);
             }
             var go = new GameObject("Speed Wind");
             go.transform.SetParent(root, false);
@@ -280,7 +290,7 @@ namespace KingLastPiece
             main.startLifetime = new ParticleSystem.MinMaxCurve(0.25f, 0.42f);
             main.startSpeed = 0f;
             main.startSize = new ParticleSystem.MinMaxCurve(0.05f, 0.11f);
-            main.startColor = new Color(0.75f, 0.97f, 1f, 0.55f);
+            main.startColor = WindParticle;
             main.maxParticles = 200;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             var shape = ps.shape;
@@ -322,19 +332,6 @@ namespace KingLastPiece
         void SetWorldFx(bool on)
         {
             var p = player;
-            bool swing = false;
-            if (on && p != null)
-            {
-                var a = p.CurrentAttack;
-                float t = p.StateTime;
-                swing = a != null && a.hits.Length > 0 && t >= a.FirstHit - 0.07f && t <= a.LastHit + 0.03f;
-            }
-            if (cyanTrail != null)
-            {
-                cyanTrail.emitting = on && swing && Tier >= 1;
-                cyanTrail.time = Tier >= 2 ? 0.3f : 0.24f;
-            }
-            if (magentaTrail != null) magentaTrail.emitting = on && swing && Tier >= 2;
             if (wind != null)
             {
                 var em = wind.emission;
@@ -342,7 +339,7 @@ namespace KingLastPiece
             }
         }
 
-        // ---------------------------------------------------------------- echoes and rings
+        // ---------------------------------------------------------------- echoes
 
         void UpdateEchoes()
         {
@@ -352,53 +349,15 @@ namespace KingLastPiece
                 if (e.at > KingClock) continue;
                 echoes.RemoveAt(i--);
                 if (e.p == null || e.target == null || e.target.IsDead) continue;
+                Vector3 at = e.target.Visual.position + Vector3.up * 1.0f;
                 float dealt = e.p.DealDamage(e.target, e.baseDamage, e.kind, e.sourceId, e.dir);
                 if (dealt <= 0f) continue;
-                Vector3 at = e.target.Visual.position + Vector3.up * 1.0f;
                 HitFlashFx.Spawn(at, e.color, 0.6f);
                 Effects.Sparks(at, e.color, 3, 5f);
-                e.target.Flash(new Color(e.color.r, e.color.g, e.color.b) * 1.2f, 0.05f);
+                if (e.target != null) e.target.Flash(new Color(e.color.r, e.color.g, e.color.b) * 1.2f, 0.05f);
             }
         }
 
-        void UpdateRings(float dt)
-        {
-            var g = GameManager.Instance;
-            for (int i = 0; i < rings.Count; i++)
-            {
-                var r = rings[i];
-                r.t += dt;
-                float u = Mathf.Clamp01(r.t / r.duration);
-                float reach = Mathf.Lerp(0.3f, r.radius, 1f - (1f - u) * (1f - u));
-                if (r.p != null && !r.p.IsDead && g != null)
-                {
-                    for (int k = g.Enemies.Count - 1; k >= 0; k--)
-                    {
-                        var e = k < g.Enemies.Count ? g.Enemies[k] : null;
-                        if (e == null || e.IsDead || !e.Targetable || r.hit.Contains(e)) continue;
-                        Vector3 to = e.FlatPos - r.center;
-                        if (to.magnitude > reach + e.Radius) continue;
-                        r.hit.Add(e);
-                        Vector3 dir = to.sqrMagnitude > 0.0001f ? to.normalized : r.p.transform.forward;
-                        if (r.p.DealDamage(e, r.damage, DamageKind.Derived, "sonic_boom", dir, true, 3f) > 0f)
-                            e.Flash(new Color(1.4f, 1.7f, 1.8f), 0.06f);
-                    }
-                }
-                if (u >= 1f)
-                {
-                    rings.RemoveAt(i--);
-                    r.p = null;
-                    r.hit.Clear();
-                    ringPool.Push(r);
-                }
-            }
-        }
-
-        static void ReleaseRings()
-        {
-            foreach (var r in rings) { r.p = null; r.hit.Clear(); ringPool.Push(r); }
-            rings.Clear();
-        }
 
         // ---------------------------------------------------------------- afterimage ghosts
 
@@ -409,6 +368,8 @@ namespace KingLastPiece
 
         readonly List<MeshFilter> parts = new List<MeshFilter>();
         readonly List<MeshFilter> scan = new List<MeshFilter>();
+        readonly List<MeshFilter> drawableParts = new List<MeshFilter>();
+        readonly Dictionary<MeshFilter, MeshRenderer> partRenderers = new Dictionary<MeshFilter, MeshRenderer>();
         Matrix4x4[,] partMats = new Matrix4x4[Frames, 0];
         readonly Matrix4x4[] bodyMats = new Matrix4x4[Frames];
         readonly float[] frameTimes = new float[Frames];
@@ -418,11 +379,20 @@ namespace KingLastPiece
         static bool ghostMaterialMissing;
         MaterialPropertyBlock block;
 
-        /// <summary>Ghosts to draw now: the afterimage item's, the 250% look's and the overdrive's.</summary>
+        /// <summary>Ghosts asked for by items (오버 드라이브's afterimages, 킹데비스탄): drawn in their colours. 오버 드라이브's own become the Sandevistan trail.</summary>
+        int ItemGhosts() => Sandevistan(player) ? ghostUsed : Mathf.Max(ghostUsed, LightspeedCrown.Count(player));
+
+        /// <summary>
+        /// Ghosts to draw now. 오버 드라이브's Sandevistan trail follows the King while he moves or swings; every other
+        /// ghost (킹데비스탄's, 오버 드라이브's plain ones, and the 1 / 2 / 3 speed blurs from 150% attack speed) only while
+        /// he swings — walking leaves none.
+        /// </summary>
         int GhostCount()
         {
-            int n = Mathf.Max(ghostUsed, AfterimageEffect.Count(player));
-            if (Tier >= 3 && (moving || player.IsAttacking)) n = Mathf.Max(n, 2);
+            if (Sandevistan(player)) return Mathf.Min(ItemGhosts(), MaxGhosts);
+            if (!player.IsAttacking) return 0;
+            int n = ItemGhosts();
+            if (Tier >= 1) n = Mathf.Max(n, Mathf.Min(Tier, 3));
             return Mathf.Min(n, MaxGhosts);
         }
 
@@ -430,14 +400,15 @@ namespace KingLastPiece
         {
             if (Mathf.Approximately(lastRecorded, KingClock) && framesRecorded > 0) return;
             lastRecorded = KingClock;
-            // The King's model can change (a crown, a scale item): re-scan the parts when their count changes.
+            // Keep the live hierarchy scan: crowns and item visuals can be added, hidden or replaced.
+            // Renderer references and the filtered list are reused, so each part is tested only once.
             body.GetComponentsInChildren(false, scan);
-            int count = 0;
-            foreach (var mf in scan) if (Drawable(mf)) count++;
-            if (count != parts.Count)
+            drawableParts.Clear();
+            foreach (var mf in scan) if (Drawable(mf)) drawableParts.Add(mf);
+            if (drawableParts.Count != parts.Count)
             {
                 parts.Clear();
-                foreach (var mf in scan) if (Drawable(mf)) parts.Add(mf);
+                parts.AddRange(drawableParts);
                 partMats = new Matrix4x4[Frames, parts.Count];
                 framesRecorded = 0;
             }
@@ -449,10 +420,11 @@ namespace KingLastPiece
             framesRecorded = Mathf.Min(Frames, framesRecorded + 1);
         }
 
-        static bool Drawable(MeshFilter mf)
+        bool Drawable(MeshFilter mf)
         {
             if (mf == null || mf.sharedMesh == null) return false;
-            var r = mf.GetComponent<MeshRenderer>();
+            if (!partRenderers.TryGetValue(mf, out var r) || r == null)
+                partRenderers[mf] = r = mf.GetComponent<MeshRenderer>();
             return r != null && r.enabled;
         }
 
@@ -469,6 +441,8 @@ namespace KingLastPiece
             };
             Vector3 curPos = body.position;
             Quaternion curRot = body.rotation;
+            int itemGhosts = ItemGhosts();
+            bool critImages = ghostUsed <= 0 && LightspeedCrown.Count(player) > 0;
             for (int gi = 0; gi < n; gi++)
             {
                 int f = FrameAt(KingClock - GhostSpacing * (gi + 1));
@@ -479,7 +453,9 @@ namespace KingLastPiece
                 float turned = Quaternion.Angle(bm.rotation, curRot) / 35f;
                 float vis = Mathf.Clamp01(Mathf.Max(apart, turned));
                 if (vis <= 0.02f) continue;
-                Color c = gi % 2 == 0 ? GhostGreen : GhostMagenta;
+                Color c = gi >= itemGhosts ? GhostPale
+                    : critImages ? LightspeedCrown.Tint(gi)
+                    : gi % 2 == 0 ? GhostCyan : GhostMagenta;
                 c.a *= vis * (1f - 0.45f * gi / Mathf.Max(1f, n));
                 block.SetColor(ColorId, c);
                 for (int i = 0; i < parts.Count; i++)
@@ -522,8 +498,9 @@ namespace KingLastPiece
         ColorAdjustments color;
         ChromaticAberration aberration;
         LensDistortion lens;
+        MotionBlur blur;
         Camera cameraSeen;
-        float desat, fringe, warp, filter;
+        float desat, fringe, warp, filter, smear;
 
         static readonly float[] TierAberration = { 0f, 0f, 0.12f, 0.2f, 0.3f };
 
@@ -535,6 +512,11 @@ namespace KingLastPiece
             color = profile.Add<ColorAdjustments>(true);
             aberration = profile.Add<ChromaticAberration>(true);
             lens = profile.Add<LensDistortion>(true);
+            // Object motion blur smears the King's swings; kept low on the camera so the board doesn't wash.
+            blur = profile.Add<MotionBlur>(true);
+            blur.mode.Override(MotionBlurMode.CameraAndObjects);
+            blur.quality.Override(MotionBlurQuality.Medium);
+            blur.clamp.Override(0.03f);
             var go = new GameObject("Speed Volume");
             go.transform.SetParent(transform, false);
             volume = go.AddComponent<Volume>();
@@ -552,19 +534,30 @@ namespace KingLastPiece
         /// <param name="dt">King's delta (0 when nothing plays): the look eases toward its target.</param>
         void UpdatePost(float dt, float realDt)
         {
+            var g = GameManager.Instance;
+            bool sonicActive = g != null && g.MusouItems && g.State == GameManager.GameState.Playing &&
+                player != null && !player.IsDead && dt > 0f;
+            sonicRemaining = sonicActive ? Mathf.Max(0f, sonicRemaining - realDt) : 0f;
+            float sonicEnvelope = sonicRemaining / 0.38f;
+            float sonic = sonicStrength * sonicEnvelope * sonicEnvelope;
+            if (sonic > 0f && g.Rig != null) g.Rig.Surge(sonic * 0.95f);
             bool swinging = player != null && player.IsAttacking;
             float s = sandevistanUsed;
             float desatTarget = Mathf.Max(75f * s, Tier >= 3 ? 22f : 0f);
             float fringeTarget = TierAberration[Mathf.Clamp(Tier, 0, 4)] + 0.25f * s;
             float warpTarget = Tier >= 4 && swinging ? 1f : 0f;
+            // 오버 드라이브: the King's motion smears while he swings or runs, harder up to 500%.
+            float smearTarget = LightspeedClones.Active(player) && (swinging || moving)
+                ? Mathf.Lerp(0.15f, 0.4f, Mathf.InverseLerp(2f, 5f, SpeedLevel)) : 0f;
             float k = 1f - Mathf.Exp(-8f * realDt);
             desat = Mathf.Lerp(desat, dt > 0f ? desatTarget : 0f, k);
             fringe = Mathf.Lerp(fringe, dt > 0f ? fringeTarget : 0f, k);
             warp = Mathf.Lerp(warp, dt > 0f ? warpTarget : 0f, k);
+            smear = Mathf.Lerp(smear, dt > 0f ? smearTarget : 0f, k);
             filter = Mathf.Lerp(filter, dt > 0f ? s : 0f, k);
             flash = Mathf.MoveTowards(flash, 0f, realDt * 5f);
 
-            bool any = desat > 0.5f || fringe > 0.005f || warp > 0.01f || flash > 0.01f;
+            bool any = desat > 0.5f || fringe > 0.005f || warp > 0.01f || flash > 0.01f || smear > 0.01f || sonic > 0.001f;
             if (!any)
             {
                 if (volume != null) volume.weight = 0f;
@@ -575,12 +568,13 @@ namespace KingLastPiece
             volume.weight = 1f;
             color.saturation.Override(-desat);
             color.postExposure.Override(flash * 1.2f);
-            color.colorFilter.Override(Color.Lerp(Color.white, new Color(0.9f, 1f, 0.94f), filter));
-            aberration.intensity.Override(Mathf.Clamp01(fringe));
+            color.colorFilter.Override(Color.Lerp(Color.white, WorldFilter, filter));
+            aberration.intensity.Override(Mathf.Clamp01(fringe + 0.8f * sonic));
             // A faint breathing warp at 300%+ (the "micro distortion"), widening the view a touch.
             float pulse = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 18f);
-            lens.intensity.Override(-(0.1f + 0.04f * pulse) * warp);
+            lens.intensity.Override(Mathf.Clamp(-(0.1f + 0.04f * pulse) * warp - 0.42f * sonic, -0.65f, 0f));
             lens.scale.Override(1f);
+            blur.intensity.Override(smear);
         }
 
         void EnsurePostProcessing()

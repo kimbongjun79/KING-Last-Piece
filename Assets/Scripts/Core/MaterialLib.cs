@@ -16,6 +16,33 @@ namespace KingLastPiece
 
         static Material template;
         static readonly Dictionary<string, Material> cache = new Dictionary<string, Material>();
+        // Preserve the original formatted-key aliases, but allocate that key only on an input's first lookup.
+        readonly struct InputKey : System.IEquatable<InputKey>
+        {
+            readonly Color color, emission;
+            readonly float smoothness, metallic;
+            readonly bool transparent;
+            public InputKey(Color color, Color emission, float smoothness, float metallic, bool transparent)
+            {
+                this.color = color; this.emission = emission;
+                this.smoothness = smoothness; this.metallic = metallic; this.transparent = transparent;
+            }
+            public bool Equals(InputKey other) => color.Equals(other.color) && emission.Equals(other.emission)
+                && smoothness.Equals(other.smoothness) && metallic.Equals(other.metallic) && transparent == other.transparent;
+            public override bool Equals(object obj) => obj is InputKey other && Equals(other);
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = color.GetHashCode();
+                    hash = hash * 397 ^ emission.GetHashCode();
+                    hash = hash * 397 ^ smoothness.GetHashCode();
+                    hash = hash * 397 ^ metallic.GetHashCode();
+                    return hash * 397 ^ transparent.GetHashCode();
+                }
+            }
+        }
+        static readonly Dictionary<InputKey, Material> inputs = new Dictionary<InputKey, Material>();
 
         static Material Template
         {
@@ -44,8 +71,10 @@ namespace KingLastPiece
         public static Material Get(Color color, float smoothness = 0.4f, float metallic = 0f, Color? emission = null)
         {
             Color e = emission ?? Color.black;
+            var input = new InputKey(color, e, smoothness, metallic, false);
+            if (inputs.TryGetValue(input, out var hit) && hit != null) return hit;
             string key = $"{color}|{smoothness}|{metallic}|{e}";
-            if (cache.TryGetValue(key, out var cached) && cached != null) return cached;
+            if (cache.TryGetValue(key, out var cached) && cached != null) return inputs[input] = cached;
 
             var m = new Material(Template) { name = "KLP_" + cache.Count };
             if (m.HasProperty(BaseColorId)) m.SetColor(BaseColorId, color);
@@ -56,6 +85,7 @@ namespace KingLastPiece
             m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
             m.SetColor(EmissionId, e);
             cache[key] = m;
+            inputs[input] = m;
             return m;
         }
 
@@ -116,8 +146,10 @@ namespace KingLastPiece
         public static Material Transparent(Color color, Color? emission = null)
         {
             Color e = emission ?? Color.black;
+            var input = new InputKey(color, e, 0.2f, 0f, true);
+            if (inputs.TryGetValue(input, out var hit) && hit != null) return hit;
             string key = $"T|{color}|{e}";
-            if (cache.TryGetValue(key, out var cached) && cached != null) return cached;
+            if (cache.TryGetValue(key, out var cached) && cached != null) return inputs[input] = cached;
             if (transparentTemplate == null)
             {
                 var authored = Resources.Load<Material>("Materials/KLP_Transparent");
@@ -129,6 +161,7 @@ namespace KingLastPiece
             m.EnableKeyword("_EMISSION");
             m.SetColor(EmissionId, e);
             cache[key] = m;
+            inputs[input] = m;
             return m;
         }
 

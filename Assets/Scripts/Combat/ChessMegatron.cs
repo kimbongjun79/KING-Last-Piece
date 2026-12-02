@@ -6,8 +6,8 @@ namespace KingLastPiece
     /// <summary>
     /// 체스메가트론 (boss): a colossus built of black pawns only, three squares by three, standing on four legs — the King
     /// can walk under it (only its feet block him). Every attack strikes whole squares, shown on the board before they
-    /// land. Below half health it promotes (a crown of pawns grows on its head): its attacks reach a little farther and
-    /// it gains a two-armed sweep, a queen's lines and a storm of thrown pawns. The body is procedural (ChessMegatron.Rig).
+    /// land. Below half health it promotes (a crown of pawns grows on its head): its attacks strike wider and it gains a
+    /// two-armed sweep, a queen's lines and a storm of thrown pawns. The body is procedural (ChessMegatron.Rig).
     /// <list type="bullet">
     /// <item>Facing: the boss settles onto a square and squares up to one of the four board directions before most
     /// attacks, so "ahead" and "beside" are board squares. It only attacks what is roughly in front of it — slipping to
@@ -31,7 +31,7 @@ namespace KingLastPiece
         const float FrontAngle = 75f;
 
         Pattern current;
-        int step;           // which hit of a multi-hit pattern (smash 2–3, wheel 2, storm 3, pawn wall 4, prison 2)
+        int step;           // which hit of a multi-hit pattern (smash 2–3, sweep 1–2, wheel 2, storm 4, pawn wall 4–5, prison 2)
         int side = 1;       // +1 right, −1 left (in the attack's board frame)
         bool phase2;
         float underTime;    // seconds the King has stood under the body
@@ -49,8 +49,8 @@ namespace KingLastPiece
         int advance;        // squares the charge carries the body forward
         /// <summary>Seconds the raised pose takes in the current wind-up (the rest of the wind-up is the hold).</summary>
         float raiseTime;
-        /// <summary>Pawn wall: the line ahead it stands on (squares from the centre) and its gap (squares to the right).</summary>
-        int wallRow, wallGap;
+        /// <summary>Pawn wall: the line ahead its near row stands on (squares from the centre), its gap (squares to the right) and how many shoves follow the rise.</summary>
+        int wallRow, wallGap, wallShoves;
         /// <summary>Stalemate prison: the King's square it closes round, and the ring's pawns while they stand (they block him).</summary>
         Vector2Int prisonTarget;
         readonly List<Vector2Int> prisonWall = new List<Vector2Int>();
@@ -74,7 +74,7 @@ namespace KingLastPiece
 
         protected override void Configure()
         {
-            DisplayName = "체스메가트론";
+            SetDisplayName("체스메가트론", "Chess Megatron");
             IsBoss = true;
             SetHealth(MaxHp);
             transform.localScale = Vector3.one * BodyScale;
@@ -184,7 +184,8 @@ namespace KingLastPiece
                 StartPattern(next.p, next.step);
                 return true;
             }
-            cooldown = phase2 ? Random.Range(0.5f, 1.1f) : Random.Range(0.9f, 1.6f);
+            // [제안 - 개발 기본값] Promoted, the gaps between its combos shrink (was 0.5–1.1 s).
+            cooldown = phase2 ? Random.Range(0.35f, 0.8f) : Random.Range(0.9f, 1.6f);
             return false;
         }
 
@@ -272,16 +273,18 @@ namespace KingLastPiece
             {
                 case Pattern.Charge:
                 {
-                    // Head down, then a charge three squares ahead through the lane in front of it (one more once promoted).
+                    // Head down, arms flung out wide like a plough, then a charge three squares ahead (four once promoted)
+                    // through a five-square lane: the body's three plus a fist's square on each side.
+                    // [제안 - 개발 기본값] lane 5 wide × 4 rows (2P 5 rows, 4 squares' charge); was 3 wide × 3 (4).
                     FrameToKing(out _);
-                    raiseTime = 1.1f * wf;
+                    raiseTime = 1.2f * wf;
                     float hold = Random.Range(0f, 0.5f);
-                    var squares = Rect(2, phase2 ? 5 : 4, -1, 1);
-                    advance = 3;
+                    var squares = Rect(2, phase2 ? 6 : 5, -2, 2);
+                    advance = phase2 ? 4 : 3;
                     while (advance > 0 && !FitsAt(center + fwd * advance)) advance--;
                     bool follow = phase2 && Random.value < 0.5f;
                     if (follow) queue.Add((Pattern.Smash, 0));
-                    plan = Zone(raiseTime + hold, 0.36f, follow ? 0.3f : 1.3f, 32f, 60f, squares, S(2, 0));
+                    plan = Zone(raiseTime + hold, phase2 ? 0.44f : 0.36f, follow ? 0.3f : 1.3f, 32f, 60f, squares, S(2, 0));
                     settle = lockFacing = true;
                     break;
                 }
@@ -289,7 +292,9 @@ namespace KingLastPiece
                 case Pattern.Smash:
                 {
                     // A fist raised high, then hammered onto the King's square; the second fist re-aims at where he is then.
-                    // Promoted, a third: both fists together, overhead, onto a bigger block round his square.
+                    // Promoted, a third: both fists together, overhead, onto a five-by-five block round his square.
+                    // [제안 - 개발 기본값] 3×3 per fist (was the 5-square cross); promoted, the first fist adds the cross's
+                    // tips (13 squares) and the third strikes 5×5 (was 3×3 + tips) after a longer, higher wind-up.
                     FrameToKing(out var rel);
                     if (stepIndex == 0)
                     {
@@ -308,15 +313,15 @@ namespace KingLastPiece
                     smashTarget = KingSquare;
                     if (stepIndex == 2)
                     {
-                        raiseTime = 0.75f * wf;
-                        var big = new List<Vector2Int>(BlockOf(smashTarget, 1));
-                        big.AddRange(new[] { smashTarget + new Vector2Int(2, 0), smashTarget + new Vector2Int(-2, 0), smashTarget + new Vector2Int(0, 2), smashTarget + new Vector2Int(0, -2) });
-                        plan = Zone(raiseTime + Random.Range(0f, 0.3f), 0.16f, 1.4f, 32f, 60f, big, smashTarget);
+                        raiseTime = 1.15f * wf;
+                        plan = Zone(raiseTime + Random.Range(0f, 0.3f), 0.2f, 1.6f, 32f, 60f, BlockOf(smashTarget, 2), smashTarget);
                         break;
                     }
-                    raiseTime = (stepIndex == 0 ? 0.95f : 0.55f) * wf;
+                    raiseTime = (stepIndex == 0 ? 1.0f : 0.75f) * wf;
                     float hold = Random.Range(0f, stepIndex == 0 ? 0.5f : 0.45f);
-                    var squares = phase2 ? new List<Vector2Int>(BlockOf(smashTarget, 1)) : Plus(smashTarget);
+                    var squares = new List<Vector2Int>(BlockOf(smashTarget, 1));
+                    if (phase2 && stepIndex == 0)
+                        squares.AddRange(new[] { smashTarget + new Vector2Int(2, 0), smashTarget + new Vector2Int(-2, 0), smashTarget + new Vector2Int(0, 2), smashTarget + new Vector2Int(0, -2) });
                     bool more = stepIndex == 0 || phase2;
                     plan = Zone(raiseTime + hold, 0.14f, more ? 0.22f : 1.2f, 26f, 45f, squares, smashTarget);
                     break;
@@ -324,60 +329,77 @@ namespace KingLastPiece
 
                 case Pattern.Sweep:
                 {
-                    // One arm raised out to the side, then swept low across the front.
-                    FrameToKing(out var rel);
-                    int b = Dot(rel, right);
-                    side = b != 0 ? (b > 0 ? 1 : -1) : (Random.value < 0.5f ? -1 : 1);
-                    raiseTime = 1.0f * wf;
-                    float hold = Random.Range(0f, 0.35f);
-                    plan = Zone(raiseTime + hold, 0.3f, 1.0f, 26f, 45f, Rect(2, phase2 ? 4 : 3, -2, 2), S(2, side * 2));
+                    // One arm drawn far out to the side and back, then swept low across the front, the body lunging after
+                    // it. Promoted, half the time the other arm sweeps straight back the other way (the frame kept).
+                    // [제안 - 개발 기본값] 3 rows × 7 (2P 4 rows × 7); was 2 × 5 (3 × 5).
+                    if (stepIndex == 0)
+                    {
+                        FrameToKing(out var rel);
+                        int b = Dot(rel, right);
+                        side = b != 0 ? (b > 0 ? 1 : -1) : (Random.value < 0.5f ? -1 : 1);
+                        if (phase2 && Random.value < 0.5f) queue.Insert(0, (Pattern.Sweep, 1));
+                        raiseTime = 1.1f * wf;
+                    }
+                    else
+                    {
+                        side = -side;   // the other arm, from the other side
+                        raiseTime = 0.7f * wf;
+                    }
+                    bool more = queue.Count > 0 && queue[0].p == Pattern.Sweep;
+                    float hold = Random.Range(0f, stepIndex == 0 ? 0.35f : 0.2f);
+                    plan = Zone(raiseTime + hold, 0.36f, more ? 0.25f : 1.0f, 26f, 45f, Rect(2, phase2 ? 5 : 4, -3, 3), S(2, side * 3));
                     settle = lockFacing = true;
                     break;
                 }
 
                 case Pattern.DoubleSweep:
                 {
-                    // Promoted: both arms raised out to the sides, then swept in together — wider and quicker than the sweep.
+                    // Promoted: both arms drawn back past the shoulders, then swept in together from behind the sides to
+                    // the front — wider than the sweep. Safe: under the body, behind it, or far out.
+                    // [제안 - 개발 기본값] 4 rows × 9 in front + 3 × 3 beside each flank (54 squares); was 3 × 7 + 2 × 2 each side.
                     FrameToKing(out _);
-                    raiseTime = 0.7f;
-                    var squares = Rect(2, 4, -3, 3);
-                    squares.AddRange(Rect(0, 1, 2, 3));
-                    squares.AddRange(Rect(0, 1, -3, -2));
-                    plan = Zone(raiseTime, 0.25f, 1.1f, 28f, 50f, squares, S(2, 0));
+                    raiseTime = 0.85f;
+                    var squares = Rect(2, 5, -4, 4);
+                    squares.AddRange(Rect(-1, 1, 2, 4));
+                    squares.AddRange(Rect(-1, 1, -4, -2));
+                    plan = Zone(raiseTime, 0.32f, 1.1f, 28f, 50f, squares, S(2, 0));
                     settle = lockFacing = true;
                     break;
                 }
 
                 case Pattern.Drop:
                 {
-                    // Crouch, leap onto the King's square (the body's 3×3 there; promoted, plus one square out each way).
+                    // A deep crouch, a high leap onto the King's square and both fists slammed out as it lands: the 5×5
+                    // round its landing square (its corners spared until promoted).
                     // Promoted, half the time both arms sweep out the moment it lands: get far away, or under the body.
+                    // [제안 - 개발 기본값] 5×5 less corners (2P full 5×5); was 3×3 (2P + cross tips).
                     var target = ClampCenter(KingSquare);
                     raiseTime = 1.35f * wf;
-                    var squares = new List<Vector2Int>(BlockOf(target, 1));
-                    if (phase2) squares.AddRange(new[] { target + new Vector2Int(2, 0), target + new Vector2Int(-2, 0), target + new Vector2Int(0, 2), target + new Vector2Int(0, -2) });
+                    var squares = BlockOf(target, 2, cutCorners: !phase2);
                     bool sweepAfter = phase2 && Random.value < 0.5f;
                     if (sweepAfter) queue.Add((Pattern.DoubleSweep, 0));
                     plan = new AttackPlan
                     {
                         kind = AtkKind.Leap, target = BoardSlots.Center(target), windup = raiseTime, active = 0.8f, recover = sweepAfter ? 0.15f : 1.7f,
-                        damage = Balance.D.megatronLeapDamage, poise = 70f, radius = 1.5f * GameManager.TileSize, squares = Clip(squares),
+                        damage = Balance.D.megatronLeapDamage, poise = 70f, radius = 2.5f * GameManager.TileSize, squares = Clip(squares),
                     };
                     break;
                 }
 
                 case Pattern.Sit:
                 {
-                    // The King has camped under it: it rises on straightened legs, then sits down hard on the squares under
-                    // and round the body, all at once (promoted, the middle of each side one square farther).
+                    // The King has camped under it: it rises onto its toes, arms spread wide, then sits down hard on the
+                    // squares under and round the body, all at once, its fists slammed down on the outer ring.
+                    // [제안 - 개발 기본값] 5×5 + the middle of each side one farther (37; was 25), promoted 7×7 (49; was 37),
+                    // with a longer rise (1.4 s, was 1.0 s) to run or roll out.
                     FrameAlongBody();
                     underTime = 0f;
-                    raiseTime = 1.0f * wf;
-                    var squares = new List<Vector2Int>(BlockOf(center, 2));
-                    if (phase2)
+                    raiseTime = 1.4f * wf;
+                    var squares = new List<Vector2Int>(BlockOf(center, phase2 ? 3 : 2));
+                    if (!phase2)
                         for (int k = -1; k <= 1; k++)
                             squares.AddRange(new[] { S(3, k), S(-3, k), S(k, 3), S(k, -3) });
-                    plan = Zone(raiseTime, 0.2f, 1.6f, 30f, 60f, squares, center);
+                    plan = Zone(raiseTime, 0.25f, 1.6f, 30f, 60f, squares, center);
                     settle = lockFacing = true;
                     break;
                 }
@@ -419,7 +441,7 @@ namespace KingLastPiece
                     phase2 = true;
                     FrameAlongBody();
                     raiseTime = 2.0f;
-                    Game.ShowBanner("체스메가트론 — 프로모션");
+                    Game.ShowBanner(Loc.T("체스메가트론 — 프로모션", "Chess Megatron — Promotion"));
                     Sfx.Play("QUEEN_Phase2");
                     Effects.DarkWave(transform.position, 6f, 0.9f, 3);
                     plan = Zone(raiseTime, 0.15f, 1.2f, 16f, 80f, Ring(center, 2), S(2, 0));
@@ -429,12 +451,20 @@ namespace KingLastPiece
 
                 case Pattern.QueenLines:
                 {
+                    // Both fists clasped high overhead, brought down on the square in front: the queen's lines burst out —
+                    // its rank and file three squares wide (the body's width), its diagonals one. Safe: a knight's move off.
+                    // [제안 - 개발 기본값] rank and file 3 wide (were 1 wide).
                     FrameToKing(out _);
-                    raiseTime = 1.25f * wf;
+                    raiseTime = 1.3f * wf;
                     float hold = Random.Range(0f, 0.5f);
-                    var squares = new List<Vector2Int>();
-                    foreach (var s in LinesOf(center, true, true))
-                        if (BoardSlots.Chebyshev(s, center) >= 2) squares.Add(s);
+                    var squares = new List<Vector2Int>(LinesOf(center, false, true));
+                    for (int k = -BoardSlots.Size; k <= BoardSlots.Size; k++)
+                    for (int w = -1; w <= 1; w++)
+                    {
+                        squares.Add(center + new Vector2Int(k, w));
+                        squares.Add(center + new Vector2Int(w, k));
+                    }
+                    squares.RemoveAll(s => BoardSlots.Chebyshev(s, center) < 2);
                     plan = Zone(raiseTime + hold, 0.15f, 1.3f, 30f, 55f, squares, S(2, 0));
                     settle = lockFacing = true;
                     break;
@@ -442,9 +472,11 @@ namespace KingLastPiece
 
                 case Pattern.PawnWall:
                 {
-                    // Fists driven into the board, then heaved up: a wall of pawns rises across the whole line in front of
-                    // it, then is shoved one line toward the King each beat (three beats). Every wall leaves one gap, which
-                    // moves at most one square from beat to beat: step through it.
+                    // Fists driven into the board, then heaved up: a wall of pawns two lines thick rises across the whole
+                    // board in front of it, then is shoved one line toward the King each beat (three beats, four promoted).
+                    // Every wall leaves one gap through both its lines, which moves at most one square from beat to beat:
+                    // step through it (the lines behind the wall are safe).
+                    // [제안 - 개발 기본값] 2 lines thick (was 1), 4 shoves once promoted (was 3).
                     if (stepIndex == 0)
                     {
                         FrameToKing(out var rel);
@@ -452,7 +484,8 @@ namespace KingLastPiece
                         int b = Mathf.Clamp(Dot(rel, right), -BoardSlots.Size, BoardSlots.Size);
                         // The first gap off his own file, so he has to move to find it.
                         wallGap = b + (Random.value < 0.5f ? -2 : 2);
-                        for (int k = 1; k <= 3; k++) queue.Add((Pattern.PawnWall, k));
+                        wallShoves = phase2 ? 4 : 3;
+                        for (int k = 1; k <= wallShoves; k++) queue.Add((Pattern.PawnWall, k));
                         settle = true;
                         raiseTime = 1.0f * wf;
                     }
@@ -464,13 +497,16 @@ namespace KingLastPiece
                     }
                     lockFacing = true;
                     var line = new List<Vector2Int>();
-                    for (int b = -BoardSlots.Size; b <= BoardSlots.Size; b++) if (BoardSlots.OnBoard(S(wallRow, b))) line.Add(S(wallRow, b));
+                    for (int row = wallRow; row <= wallRow + 1; row++)
+                    for (int b = -BoardSlots.Size; b <= BoardSlots.Size; b++)
+                        if (BoardSlots.OnBoard(S(row, b))) line.Add(S(row, b));
                     // Keep the gap on the board.
                     int lo = int.MaxValue, hi = int.MinValue;
                     foreach (var s in line) { int b = Dot(s - center, right); lo = Mathf.Min(lo, b); hi = Mathf.Max(hi, b); }
                     if (line.Count > 0) wallGap = Mathf.Clamp(wallGap, lo, hi);
                     line.Remove(S(wallRow, wallGap));
-                    plan = Zone(raiseTime, stepIndex == 0 ? 0.2f : 0.12f, stepIndex < 3 ? 0.05f : 1.3f, 22f, 40f, line, S(wallRow, wallGap));
+                    line.Remove(S(wallRow + 1, wallGap));
+                    plan = Zone(raiseTime, stepIndex == 0 ? 0.2f : 0.12f, stepIndex < wallShoves ? 0.05f : 1.3f, 22f, 40f, line, S(wallRow, wallGap));
                     break;
                 }
 
@@ -478,11 +514,12 @@ namespace KingLastPiece
                 {
                     if (stepIndex == 0)
                     {
-                        // Arms flung wide, then clapped in: pawns rise on the ring two squares round the King, all but one
+                        // Arms flung wide, then clapped in: pawns rise on the ring three squares round the King, all but one
                         // (the way out), and stand there as walls...
+                        // [제안 - 개발 기본값] ring radius 3 (was 2); the smash inside it 5×5 (was 3×3).
                         FrameToKing(out _);
                         prisonTarget = KingSquare;
-                        var ring = new List<Vector2Int>(Ring(prisonTarget, 2));
+                        var ring = new List<Vector2Int>(Ring(prisonTarget, 3));
                         var exit = ring.Count > 0 ? ring[Random.Range(0, ring.Count)] : prisonTarget;
                         ring.Remove(exit);
                         queue.Insert(0, (Pattern.Prison, 1));
@@ -491,37 +528,43 @@ namespace KingLastPiece
                         settle = lockFacing = true;
                         break;
                     }
-                    // ...then both fists, overhead, crash down on everything inside the ring.
+                    // ...then both fists, overhead, crash down on everything inside the ring (the exit square is safe).
                     lockFacing = true;
                     smashTarget = prisonTarget;
                     raiseTime = 1.6f * wf;
-                    plan = Zone(raiseTime, 0.16f, 1.4f, 30f, 55f, BlockOf(prisonTarget, 1), prisonTarget);
+                    plan = Zone(raiseTime, 0.2f, 1.4f, 30f, 55f, BlockOf(prisonTarget, 2), prisonTarget);
                     break;
                 }
 
                 default: // Storm
                 {
+                    // Pawns plucked off its back and hurled at the King, four throws with alternate hands: each strikes his
+                    // square and its cross, and a scatter over the 7×7 round him — always leaving one diagonal neighbour free.
+                    // [제안 - 개발 기본값] cross + 30% of 7×7 (was his square + 30% of 5×5), 4 throws (was 3).
                     if (stepIndex == 0)
                     {
                         FrameToKing(out _);
-                        queue.Insert(0, (Pattern.Storm, 1));
-                        queue.Insert(1, (Pattern.Storm, 2));
+                        for (int k = 1; k <= 3; k++) queue.Insert(k - 1, (Pattern.Storm, k));
                         side = Random.value < 0.5f ? -1 : 1;
                         settle = true;
                     }
                     else side = -side;   // throws with alternate hands
                     raiseTime = (stepIndex == 0 ? 0.9f : 0.55f) * wf;
                     var king = KingSquare;
-                    var squares = new List<Vector2Int> { king };
-                    for (int x = -2; x <= 2; x++)
-                    for (int y = -2; y <= 2; y++)
+                    var diagonals = new List<Vector2Int>();
+                    foreach (var d in new[] { new Vector2Int(1, 1), new Vector2Int(1, -1), new Vector2Int(-1, 1), new Vector2Int(-1, -1) })
+                        if (BoardSlots.OnBoard(king + d)) diagonals.Add(king + d);
+                    var free = diagonals.Count > 0 ? diagonals[Random.Range(0, diagonals.Count)] : king;
+                    var squares = Plus(king);
+                    for (int x = -3; x <= 3; x++)
+                    for (int y = -3; y <= 3; y++)
                     {
                         var s = king + new Vector2Int(x, y);
-                        if (s != king && Random.value < 0.3f) squares.Add(s);
+                        if (Mathf.Abs(x) + Mathf.Abs(y) > 1 && s != free && Random.value < 0.3f) squares.Add(s);
                     }
                     squares.RemoveAll(s => BoardSlots.Chebyshev(s, center) < 2);
                     if (squares.Count == 0) squares.Add(S(3, 0));
-                    plan = Zone(raiseTime, 0.55f, stepIndex < 2 ? 0.08f : 1.2f, 20f, 30f, squares, king);
+                    plan = Zone(raiseTime, 0.55f, stepIndex < 3 ? 0.08f : 1.2f, 20f, 30f, squares, king);
                     break;
                 }
             }
@@ -591,6 +634,8 @@ namespace KingLastPiece
             }
 
             TickPasses();
+            // The wheel's swing loop sounds only while its turn sweeps (stunned, killed or done: it stops).
+            if (wheelLoop && !(current == Pattern.Wheel && step == 1 && state == EState.Attack && !IsDead)) StopWheelLoop();
             TickPawnWalls();
             TickRig(Time.deltaTime);
             PushKingOffFeet();
@@ -638,6 +683,14 @@ namespace KingLastPiece
 
         readonly List<Pass> passes = new List<Pass>();
         float wheelPrevYaw, nextHitAt;
+        /// <summary>The wheel's looping swing sound is playing.</summary>
+        bool wheelLoop;
+
+        void StopWheelLoop()
+        {
+            wheelLoop = false;
+            Sfx.Stop("THR_Swing_Loop", transform.position);
+        }
 
         protected override bool DrawsOwnTelegraph => Swept;
 
@@ -681,7 +734,11 @@ namespace KingLastPiece
             bool wheel = current == Pattern.Wheel;
             float now = SweptNow;
             wheelPrevYaw = wheel && state == EState.Attack ? WheelYaw(stateTime / Mathf.Max(0.01f, plan.active)) : 0f;
-            if (wheel && state == EState.Attack && prevState != EState.Attack) Sfx.Play("THR_Swing_Loop", transform.position);
+            if (wheel && state == EState.Attack && prevState != EState.Attack)
+            {
+                Sfx.Play("THR_Swing_Loop", transform.position);
+                wheelLoop = true;
+            }
 
             bool struck = false;
             foreach (var pass in passes)
@@ -695,7 +752,7 @@ namespace KingLastPiece
 
                 // The arm (or the body) is over the square now.
                 pass.done = true;
-                if (pass.warning != null) Destroy(pass.warning.gameObject);
+                if (pass.warning != null) pass.warning.Release();
                 pass.warning = null;
                 Vector3 c = BoardSlots.Center(pass.square);
                 SquareRingFx.Spawn(c, GameManager.TileSize * 0.55f, Vfx.Ember, 0.35f, 0f);
@@ -812,13 +869,14 @@ namespace KingLastPiece
 
         void ClearPasses()
         {
-            foreach (var pass in passes) if (pass.warning != null) Destroy(pass.warning.gameObject);
+            foreach (var pass in passes) if (pass.warning != null) pass.warning.Release();
             passes.Clear();
         }
 
         protected override void OnDestroy()
         {
             ClearPasses();
+            if (wheelLoop) StopWheelLoop();
             foreach (var p in wallPawns) if (p != null) p.Sink();
             base.OnDestroy();
         }

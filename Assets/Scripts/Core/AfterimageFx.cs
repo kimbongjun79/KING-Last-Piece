@@ -9,7 +9,7 @@ namespace KingLastPiece
     /// </summary>
     public class AfterimageFx : MonoBehaviour
     {
-        const int MaxGhosts = 40;
+        const int MaxGhosts = 96;
         static readonly int ColorId = Shader.PropertyToID("_Color");
 
         struct Ghost
@@ -37,13 +37,20 @@ namespace KingLastPiece
             {
                 var r = mf.GetComponent<MeshRenderer>();
                 if (r == null || !r.enabled || mf.sharedMesh == null) continue;
-                if (runner.ghosts.Count >= MaxGhosts) runner.ghosts.RemoveAt(0);
-                runner.ghosts.Add(new Ghost
-                {
-                    mesh = mf.sharedMesh, matrix = mf.transform.localToWorldMatrix, subMeshes = mf.sharedMesh.subMeshCount,
-                    born = Time.time, life = Mathf.Max(0.05f, life), color = color,
-                });
+                Add(mf.sharedMesh, mf.transform.localToWorldMatrix, color, life);
             }
+        }
+
+        /// <summary>One afterimage of <paramref name="mesh"/> at <paramref name="matrix"/> (a body posed somewhere it never stood).</summary>
+        public static void Add(Mesh mesh, Matrix4x4 matrix, Color color, float life)
+        {
+            if (mesh == null || !EnsureRunner()) return;
+            if (runner.ghosts.Count >= MaxGhosts) runner.ghosts.RemoveAt(0);
+            runner.ghosts.Add(new Ghost
+            {
+                mesh = mesh, matrix = matrix, subMeshes = mesh.subMeshCount,
+                born = Time.time, life = Mathf.Max(0.05f, life), color = color,
+            });
         }
 
         static bool EnsureRunner()

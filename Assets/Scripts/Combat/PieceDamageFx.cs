@@ -28,21 +28,45 @@ namespace KingLastPiece
         static readonly Color Interior = new Color(0.02f, 0.02f, 0.025f);
 
         static Material crackMaterial, insideMaterial;
-        static MaterialPropertyBlock block;
+        static Shader crackShader;
+        static bool crackShaderLoaded;
+        // Unity invokes these synchronous mesh operations on the main thread; scratch buffers never escape a call.
+        static readonly List<MeshFilter> filterScratch = new List<MeshFilter>();
+        static readonly List<int> indexScratch = new List<int>(), canonScratch = new List<int>(), pathScratch = new List<int>();
+        static readonly List<Vector3> vertexScratch = new List<Vector3>(), normalScratch = new List<Vector3>();
+        static readonly Dictionary<Vector3Int, int> weldScratch = new Dictionary<Vector3Int, int>();
+
+        static Shader CrackShader
+        {
+            get
+            {
+                if (!crackShaderLoaded)
+                {
+                    crackShader = Resources.Load<Shader>("Shaders/PieceCrack");
+                    crackShaderLoaded = true;
+                }
+                return crackShader;
+            }
+        }
 
         sealed class Part
         {
             public MeshFilter filter;
             public Renderer renderer;
             public MeshRenderer overlay, inside;
+            public MeshFilter overlayFilter;
             public Mesh mesh;               // the piece's own copy once it has been chipped
             public Mesh original;           // the shared, intact mesh it started with
             public Vector3 center;          // the original mesh's bounds, for the crack shader
+            public MaterialPropertyBlock crackBlock;
+            public bool cracksDirty;
+            public float appliedGrow, appliedFade, appliedPulse, appliedWidth;
+            public bool propertiesApplied;
             public float scale;
             // The cracks: short polylines walked along the mesh's edges, as segments in normalised mesh space.
             public readonly Vector4[] segA = new Vector4[MaxSegments], segB = new Vector4[MaxSegments];
             public int segCount;
-            public Vector3[] graphPos, graphNormal;   // the mesh with seam duplicates welded
+            public List<Vector3> graphPos, graphNormal;   // the mesh with seam duplicates welded
             public List<int>[] graphLinks;
             public Vector3[] verts, normals;
             public Vector2[] uvs;
@@ -78,6 +102,11 @@ namespace KingLastPiece
 
         readonly List<Part> parts = new List<Part>();
         readonly List<Tri> tris = new List<Tri>();
+        readonly List<Vector3> crackPath = new List<Vector3>();
+        readonly List<Vector3> previewPath = new List<Vector3>();
+        readonly List<(float angle, Vector3 pos)> previewPoints = new List<(float angle, Vector3 pos)>();
+        readonly Vector3[] previewVertices = new Vector3[3];
+        readonly float[] previewDistances = new float[3];
         EnemyBase owner;
         Transform model;
         float grow, fade, originalArea;
@@ -96,11 +125,12 @@ namespace KingLastPiece
         /// <summary>The effects for this piece's model, or null when they are off or the model's meshes can't be read.</summary>
         public static PieceDamageFx Attach(EnemyBase owner, Transform model)
         {
-            if (!Balance.D.damageFx.enabled || model == null || Resources.Load<Shader>("Shaders/PieceCrack") == null) return null;
+            if (!Balance.D.damageFx.enabled || model == null || CrackShader == null) return null;
             var fx = owner.gameObject.AddComponent<PieceDamageFx>();
             fx.owner = owner;
             fx.model = model;
-            foreach (var mf in model.GetComponentsInChildren<MeshFilter>(true))
+            model.GetComponentsInChildren(true, filterScratch);
+            foreach (var mf in filterScratch)
             {
                 var r = mf.GetComponent<MeshRenderer>();
                 if (r == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable) continue;
@@ -111,18 +141,24 @@ namespace KingLastPiece
                     scale = 1f / Mathf.Max(0.0001f, Mathf.Max(bounds.size.x, Mathf.Max(bounds.size.y, bounds.size.z))),
                 });
             }
+            filterScratch.Clear();
             if (fx.parts.Count > 0) return fx;
             Destroy(fx);
             return null;
         }
 
-        /// <summary>The piece's own renderers (not the crack and inside layers this adds): what the death shatter breaks up.</summary>
-        public Renderer[] BodyRenderers()
+        /// <summary>
+        /// Fills <paramref name="result"/> with the piece's own renderers (not the crack and inside layers this adds): what
+        /// the death shatter breaks up.
+        /// </summary>
+        public void BodyRenderers(List<Renderer> result)
         {
-            var list = new List<Renderer>();
-            foreach (var r in model.GetComponentsInChildren<Renderer>())
-                if (r.name != CrackName && r.name != InsideName) list.Add(r);
-            return list.ToArray();
+            model.GetComponentsInChildren(false, result);
+            for (int i = result.Count - 1; i >= 0; i--)
+            {
+                string n = result[i].name;
+                if (n == CrackName || n == InsideName) result.RemoveAt(i);
+            }
         }
 
         /// <summary>
@@ -140,7 +176,7 @@ namespace KingLastPiece
         {
             var fx = model != null ? model.GetComponentInParent<PieceDamageFx>() : null;
             if (fx == null || fx.model != model) return;
-            var path = new List<int>();
+            var path = pathScratch;
             foreach (var p in fx.parts)
             {
                 if (p.mesh == null || p.original == null) continue;
@@ -205,36 +241,54 @@ namespace KingLastPiece
             {
                 if (p.overlay == null) p.overlay = AddLayer(p, CrackName, crackMaterial);
                 MakeCracks(p);
+                p.cracksDirty = true;
             }
         }
 
         void Apply(Part p, DamageFxBalance fx)
         {
-            block ??= new MaterialPropertyBlock();
-            block.Clear();
-            block.SetFloat(CrackId, grow);
-            block.SetFloat(FadeId, fade);
-            block.SetFloat(PulseId, Mathf.PI * 2f / Mathf.Max(0.1f, fx.crackPulseSeconds));
-            block.SetFloat(WidthId, fx.crackWidth);
-            block.SetFloat(SegCountId, p.segCount);
-            block.SetVectorArray(SegAId, p.segA);
-            block.SetVectorArray(SegBId, p.segB);
-            block.SetVector(CenterId, p.center);
-            block.SetFloat(ScaleId, p.scale);
-            p.overlay.SetPropertyBlock(block);
+            var properties = p.crackBlock ??= new MaterialPropertyBlock();
+            float pulse = Mathf.PI * 2f / Mathf.Max(0.1f, fx.crackPulseSeconds);
+            bool changed = p.cracksDirty || !p.propertiesApplied;
+            if (changed || p.appliedGrow != grow) properties.SetFloat(CrackId, grow);
+            if (changed || p.appliedFade != fade) properties.SetFloat(FadeId, fade);
+            if (changed || p.appliedPulse != pulse) properties.SetFloat(PulseId, pulse);
+            if (changed || p.appliedWidth != fx.crackWidth) properties.SetFloat(WidthId, fx.crackWidth);
+            changed |= p.appliedGrow != grow || p.appliedFade != fade || p.appliedPulse != pulse || p.appliedWidth != fx.crackWidth;
+            if (p.cracksDirty || !p.propertiesApplied)
+            {
+                // Geometry stays fixed during the reveal; the shader advances its own pulse using time.
+                properties.SetFloat(SegCountId, p.segCount);
+                properties.SetVectorArray(SegAId, p.segA);
+                properties.SetVectorArray(SegBId, p.segB);
+                properties.SetVector(CenterId, p.center);
+                properties.SetFloat(ScaleId, p.scale);
+                p.cracksDirty = false;
+            }
+            if (!changed) return;
+            p.overlay.SetPropertyBlock(properties);
+            p.appliedGrow = grow;
+            p.appliedFade = fade;
+            p.appliedPulse = pulse;
+            p.appliedWidth = fx.crackWidth;
+            p.propertiesApplied = true;
         }
 
         /// <summary>Welds the mesh's seam-duplicate vertices and lists which vertices share an edge, so a crack can walk the surface.</summary>
         static void BuildGraph(Part p)
         {
             var mesh = p.filter.sharedMesh;
-            var v = mesh.vertices;
-            var n = mesh.normals;
-            var ids = new Dictionary<Vector3Int, int>();
-            var canon = new int[v.Length];
-            var pos = new List<Vector3>();
-            var nrm = new List<Vector3>();
-            for (int i = 0; i < v.Length; i++)
+            mesh.GetVertices(vertexScratch);
+            mesh.GetNormals(normalScratch);
+            var v = vertexScratch;
+            var n = normalScratch;
+            var ids = weldScratch;
+            ids.Clear();
+            var canon = canonScratch;
+            canon.Clear();
+            var pos = p.graphPos = new List<Vector3>();
+            var nrm = p.graphNormal = new List<Vector3>();
+            for (int i = 0; i < v.Count; i++)
             {
                 var key = Vector3Int.RoundToInt((v[i] - p.center) * p.scale * 2000f);   // welds within 0.0005 of the model's length
                 if (!ids.TryGetValue(key, out int id))
@@ -242,16 +296,17 @@ namespace KingLastPiece
                     id = pos.Count;
                     ids[key] = id;
                     pos.Add(v[i]);
-                    nrm.Add(n.Length == v.Length ? n[i] : Vector3.up);
+                    nrm.Add(n.Count == v.Count ? n[i] : Vector3.up);
                 }
-                canon[i] = id;
+                canon.Add(id);
             }
             var links = new List<int>[pos.Count];
             for (int i = 0; i < links.Length; i++) links[i] = new List<int>(6);
             for (int s = 0; s < mesh.subMeshCount; s++)
             {
-                var idx = mesh.GetTriangles(s);
-                for (int t = 0; t + 2 < idx.Length; t += 3)
+                mesh.GetTriangles(indexScratch, s);
+                var idx = indexScratch;
+                for (int t = 0; t + 2 < idx.Count; t += 3)
                     for (int e = 0; e < 3; e++)
                     {
                         int a = canon[idx[t + e]], b = canon[idx[t + (e + 1) % 3]];
@@ -260,8 +315,6 @@ namespace KingLastPiece
                         if (!links[b].Contains(a)) links[b].Add(a);
                     }
             }
-            p.graphPos = pos.ToArray();
-            p.graphNormal = nrm.ToArray();
             p.graphLinks = links;
         }
 
@@ -276,13 +329,13 @@ namespace KingLastPiece
             var fx = Balance.D.damageFx;
             p.segCount = 0;
             AddCutPreview(p);
-            if (p.graphPos.Length == 0) return;
+            if (p.graphPos.Count == 0) return;
 
             int cracks = Random.Range(fx.crackCountMin, Mathf.Max(fx.crackCountMin, fx.crackCountMax) + 1);
-            var path = new List<Vector3>();
+            var path = crackPath;
             for (int c = 0; c < cracks && p.segCount < MaxSegments; c++)
             {
-                int cur = Random.Range(0, p.graphPos.Length), prev = -1;
+                int cur = Random.Range(0, p.graphPos.Count), prev = -1;
                 Vector3 heading = Random.onUnitSphere;
                 heading -= p.graphNormal[cur] * Vector3.Dot(heading, p.graphNormal[cur]);
                 heading = heading.sqrMagnitude > 0.0001f ? heading.normalized : Vector3.up;
@@ -344,10 +397,10 @@ namespace KingLastPiece
             var tr = p.filter.transform;
             var m = tr.localToWorldMatrix;
             float ms = ScaleOf(model), ps = ScaleOf(tr);
-            var pts = new List<(float angle, Vector3 pos)>();
-            var path = new List<Vector3>();
-            var w = new Vector3[3];
-            var d = new float[3];
+            var pts = previewPoints;
+            var path = previewPath;
+            var w = previewVertices;
+            var d = previewDistances;
             for (int ci = 0; ci < plan.Count; ci++)
             {
                 var c = plan[ci];
@@ -425,7 +478,7 @@ namespace KingLastPiece
         {
             if (crackMaterial == null)
             {
-                crackMaterial = new Material(Resources.Load<Shader>("Shaders/PieceCrack")) { name = "PieceCrack", hideFlags = HideFlags.HideAndDontSave };
+                crackMaterial = new Material(CrackShader) { name = "PieceCrack", hideFlags = HideFlags.HideAndDontSave };
                 crackMaterial.SetColor("_Color", new Color(Silver.r * 2.2f, Silver.g * 2.2f, Silver.b * 2.2f, 1f));
             }
             if (insideMaterial == null)
@@ -443,7 +496,9 @@ namespace KingLastPiece
             if (material == null) return null;
             var go = new GameObject(layerName);
             go.transform.SetParent(p.filter.transform, false);
-            go.AddComponent<MeshFilter>().sharedMesh = p.filter.sharedMesh;
+            var filter = go.AddComponent<MeshFilter>();
+            filter.sharedMesh = p.filter.sharedMesh;
+            if (layerName == CrackName) p.overlayFilter = filter;
             var r = go.AddComponent<MeshRenderer>();
             r.sharedMaterial = material;
             r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -755,19 +810,21 @@ namespace KingLastPiece
                 p.normals = n.Length == p.verts.Length ? n : new Vector3[p.verts.Length];
                 var uv = p.mesh.uv;
                 p.uvs = uv.Length == p.verts.Length ? uv : new Vector2[p.verts.Length];
-                var a = new List<int>();
-                var b = new List<int>();
-                var c = new List<int>();
-                var sub = new List<int>();
+                int triangleCount = 0;
+                for (int s = 0; s < p.mesh.subMeshCount; s++)
+                    triangleCount += (int)p.mesh.GetIndexCount(s) / 3;
+                p.a = new int[triangleCount]; p.b = new int[triangleCount];
+                p.c = new int[triangleCount]; p.sub = new int[triangleCount];
+                int triangle = 0;
                 for (int s = 0; s < p.mesh.subMeshCount; s++)
                 {
-                    var idx = p.mesh.GetTriangles(s);
-                    for (int i = 0; i + 2 < idx.Length; i += 3)
+                    p.mesh.GetTriangles(indexScratch, s);
+                    for (int i = 0; i + 2 < indexScratch.Count; i += 3)
                     {
-                        a.Add(idx[i]); b.Add(idx[i + 1]); c.Add(idx[i + 2]); sub.Add(s);
+                        p.a[triangle] = indexScratch[i]; p.b[triangle] = indexScratch[i + 1];
+                        p.c[triangle] = indexScratch[i + 2]; p.sub[triangle++] = s;
                     }
                 }
-                p.a = a.ToArray(); p.b = b.ToArray(); p.c = c.ToArray(); p.sub = sub.ToArray();
                 p.edgeTris = new List<int>[Mathf.Max(1, p.mesh.subMeshCount)];
                 for (int s = 0; s < p.edgeTris.Length; s++) p.edgeTris[s] = new List<int>();
                 p.area = new float[p.a.Length];
@@ -779,7 +836,7 @@ namespace KingLastPiece
                     originalArea += p.area[t];
                 }
                 // The crack layer (if it exists already) follows the copy.
-                if (p.overlay != null) p.overlay.GetComponent<MeshFilter>().sharedMesh = p.filter.sharedMesh;
+                if (p.overlayFilter != null) p.overlayFilter.sharedMesh = p.filter.sharedMesh;
             }
             return prepared = originalArea > 0f;
         }
@@ -792,7 +849,8 @@ namespace KingLastPiece
         {
             for (int s = 0; s < p.mesh.subMeshCount; s++)
             {
-                var list = new List<int>();
+                var list = indexScratch;
+                list.Clear();
                 for (int t = 0; t < p.alive.Length; t++)
                     if (p.alive[t] && p.sub[t] == s) { list.Add(p.a[t]); list.Add(p.b[t]); list.Add(p.c[t]); }
                 p.mesh.SetTriangles(list, s);

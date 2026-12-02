@@ -8,8 +8,9 @@ namespace KingLastPiece
     {
         enum Step { Move, Look, Sprint, Combo, Charge, Dodge, Perfect, Throw, Lock, Heal, Posture, Combat, Exit }
         const float CompletionBeat = 0.65f;
-        static readonly string[] Titles = { "이동", "시점", "달리기", "약공격 4연타", "강공격 차징", "구르기", "완벽한 회피", "로열 스로우", "락온", "회복약", "경직·띄우기", "실전", "훈련 종료" };
-        static readonly string[] Instructions =
+        static readonly string[] TitlesKo = { "이동", "시점", "달리기", "약공격 4연타", "강공격 차징", "구르기", "완벽한 회피", "로열 스로우", "락온", "회복약", "경직·띄우기", "실전", "훈련 종료" };
+        static readonly string[] TitlesEn = { "Move", "Camera", "Sprint", "4-Hit Light Attack", "Heavy Attack Charge", "Dodge", "Perfect Dodge", "Royal Throw", "Lock-On", "Potion", "Stagger & Launch", "Combat", "Training Complete" };
+        static readonly string[] InstructionsKo =
         {
             "WASD / 왼쪽 스틱으로 3m 이동하세요.",
             "마우스 / 오른쪽 스틱으로 시점을 45도 돌려 보세요.",
@@ -24,6 +25,22 @@ namespace KingLastPiece
             "좌클릭·J / R1 연타로 경직·취약 상태를 만든 뒤 우클릭·K / R2로 띄우세요.",
             "배운 기술을 활용해 폰 2기를 처치하세요. 회복약 R / X·□도 활용하세요.",
             "훈련을 마쳤습니다! Enter / A·×로 일반 모드 타이틀로 돌아가세요."
+        };
+        static readonly string[] InstructionsEn =
+        {
+            "Move 3m with WASD / Left Stick.",
+            "Turn the camera 45° with Mouse / Right Stick.",
+            "Hold Shift / L3 and sprint 3m.",
+            "At the dummy, press Left Click·J / R1 and land all 4 hits. (Holding works too)",
+            "Fully charge Right Click·K / R2, then release for a Heavy Attack.",
+            "Dodge with Space / B·○.",
+            "Make a Pawn vulnerable with one Left Click·J / R1, then dodge with Space / B·○ just before it attacks.",
+            "Make a Pawn vulnerable with Light Attacks, Perfect Dodge → throw it with Left Click·J / R1.",
+            "Lock on to the dummy with Q·Wheel Click / R3. (Tab skips in the tutorial)",
+            "Drink a potion with R / X·□ to restore HP.",
+            "Mash Left Click·J / R1 to Stagger it, then launch with Right Click·K / R2.",
+            "Defeat 2 Pawns with what you learned. Use potions (R / X·□) too.",
+            "Training complete! Press Enter / A·× to return to the Normal Mode title."
         };
 
         GameManager game;
@@ -209,9 +226,15 @@ namespace KingLastPiece
             GUI.DrawTexture(new Rect(panel.x, panel.y, border, panel.height), Texture2D.whiteTexture);
             GUI.DrawTexture(new Rect(panel.xMax - border, panel.y, border, panel.height), Texture2D.whiteTexture);
             GUI.color = previous;
-            GUI.Label(new Rect(panel.x + 18f * scale, panel.y + 10f * scale, width - 36f * scale, 38f * scale), $"튜토리얼  {(int)step + 1}/{Titles.Length}  ·  {Titles[(int)step]}" + (beat >= 0f ? "  완료!" : ""), titleStyle);
-            GUI.Label(new Rect(panel.x + 18f * scale, panel.y + 56f * scale, width - 36f * scale, 64f * scale), Instructions[(int)step], bodyStyle);
-            GUI.Label(new Rect(panel.x + 18f * scale, panel.y + 132f * scale, width - 36f * scale, 40f * scale), "Tab  단계 건너뛰기    ·    Esc / Start  일시정지    ·    일시정지 → 튜토리얼 나가기", hintStyle);
+            bool en = Loc.En;
+            string[] titles = en ? TitlesEn : TitlesKo;
+            GUI.Label(new Rect(panel.x + 18f * scale, panel.y + 10f * scale, width - 36f * scale, 38f * scale), en
+                ? $"Tutorial  {(int)step + 1}/{titles.Length}  ·  {titles[(int)step]}" + (beat >= 0f ? "  Done!" : "")
+                : $"튜토리얼  {(int)step + 1}/{titles.Length}  ·  {titles[(int)step]}" + (beat >= 0f ? "  완료!" : ""), titleStyle);
+            GUI.Label(new Rect(panel.x + 18f * scale, panel.y + 56f * scale, width - 36f * scale, 64f * scale), (en ? InstructionsEn : InstructionsKo)[(int)step], bodyStyle);
+            GUI.Label(new Rect(panel.x + 18f * scale, panel.y + 132f * scale, width - 36f * scale, 40f * scale), en
+                ? "Tab  Skip step    ·    Esc / Start  Pause    ·    Pause → Exit tutorial"
+                : "Tab  단계 건너뛰기    ·    Esc / Start  일시정지    ·    일시정지 → 튜토리얼 나가기", hintStyle);
         }
     }
 }

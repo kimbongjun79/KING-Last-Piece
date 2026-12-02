@@ -34,7 +34,7 @@ namespace KingLastPiece
         public float critChance = 0.05f, critDamage = 1.5f;
         /// <summary>Walk / sprint speed multiplier, and stamina refill speed multiplier.</summary>
         public float moveSpeed = 1f, staminaRegen = 1f;
-        /// <summary>Life steal ("흡혈"): health regained for every piece captured.</summary>
+        /// <summary>Life steal ("흡혈", classic mode only — no 무쌍 item gives it): health regained for every piece captured.</summary>
         public float lifeSteal;
         /// <summary>Multiplier on the stagger every blow deals.</summary>
         public float staggerPower = 1f;
@@ -59,11 +59,15 @@ namespace KingLastPiece
         /// <summary>The King's model (and body) scale.</summary>
         public float modelScale = 1f;
 
-        public static PlayerStats Classic() => new PlayerStats();
+        public static PlayerStats Classic() => new PlayerStats { maxStamina = 150f };
+        /// <summary>무쌍: the charged heavy's direct damage × this ([제안 - 개발 기본값]; 0.4 → 1.3 after the bot logs showed the
+        /// heavy build a tier behind, then trimmed to 1.15); items multiply on top.</summary>
+        public const float MusouHeavyDamage = 1.15f;
 
         /// <summary>
         /// The 무쌍 mode's starting King (about 90% of the classic one): attack power 100%, speed 90%, range 90%, three
-        /// rolls recharging at 90%, health regeneration instead of flasks, and no stamina.
+        /// rolls recharging at 90%, health regeneration instead of flasks, and no stamina. His charged rush deals
+        /// <see cref="MusouHeavyDamage"/> of the classic one; orbit volleys cancel this base cut while retaining heavy-item bonuses.
         /// </summary>
         public static PlayerStats EndlessStart() => new PlayerStats
         {
@@ -85,6 +89,7 @@ namespace KingLastPiece
             xpGain = 1f,
             usesStamina = false,
             usesFlasks = false,
+            heavyDamageMult = MusouHeavyDamage,
         };
 
         /// <summary>
@@ -104,6 +109,20 @@ namespace KingLastPiece
         }
 
         public PlayerStats Clone() => (PlayerStats)MemberwiseClone();
+
+        /// <summary>
+        /// How fast the stat curves away above 100%: the larger, the gentler. 150% → 148%, 200% → 191%, 300% → 268%,
+        /// 500% → 394%, 1000% → 615% [제안 - 개발 기본값].
+        /// </summary>
+        public const float DiminishSoftness = 5f;
+
+        /// <summary>
+        /// The value attack speed and attack range take in play: unchanged up to 100%, above it logarithmic —
+        /// 1 + k·ln(1 + (v − 1)/k), k = <see cref="DiminishSoftness"/> — so each extra point counts a little less and very
+        /// high totals stay playable. The stat itself (shown, and the item tiers/thresholds read from it) stays linear.
+        /// </summary>
+        public static float Diminished(float value) =>
+            value <= 1f ? value : 1f + DiminishSoftness * Mathf.Log(1f + (value - 1f) / DiminishSoftness);
 
         /// <summary>Copies every value into <paramref name="to"/> (no allocation, for the per-frame effective stats).</summary>
         public void CopyTo(PlayerStats to)
@@ -153,86 +172,154 @@ namespace KingLastPiece
     /// <summary>An item: stat deltas and/or an effect (<see cref="effectId"/> made by <see cref="EffectHub"/>), and its grade.</summary>
     public class Item
     {
-        public string id, name;
+        public string id;
+        /// <summary>The Korean and English names (<see cref="name"/> shows the one of the chosen language).</summary>
+        public string nameKo, nameEn;
+        /// <summary>The name in the chosen language (<see cref="Loc"/>).</summary>
+        public string name => Loc.T(nameKo, nameEn);
         public UpgradeGrade grade;
         public ItemKind kind;
         public ItemTree tree;
         /// <summary>Stat changes applied once when picked (may be empty).</summary>
         public StatDelta[] effects = new StatDelta[0];
-        /// <summary>Effect created on the player when picked (<see cref="EffectHub.Register"/>); null for stat items.</summary>
+        /// <summary>
+        /// Effect created on the player when picked (<see cref="EffectHub.Register"/>); null for plain stat items (a stat
+        /// item with extra behaviour has one too, see <c>ItemCatalog.StatEffect</c>).
+        /// </summary>
         public string effectId;
         /// <summary>Extra offer condition (e.g. hidden while another item is held); null: always.</summary>
         public System.Func<PlayerController, bool> requires;
-        /// <summary>What an effect item does (shown on its card).</summary>
-        public string desc;
-        /// <summary>Not a plain stat item: its card shows <see cref="desc"/>.</summary>
-        public bool IsSpecial => kind != ItemKind.Stat;
+        /// <summary>What an effect item does (shown on its card); for a stat item, its extra behaviour (null: none shown). Korean and English.</summary>
+        public string descKo, descEn;
+        /// <summary>The description in the chosen language (<see cref="Loc"/>); null when none is shown.</summary>
+        public string desc => Loc.T(descKo, descEn);
+        /// <summary>Not a plain stat item: its card shows <see cref="desc"/> (an effect item, or a stat item with a shown behaviour).</summary>
+        public bool IsSpecial => kind != ItemKind.Stat || !string.IsNullOrEmpty(descKo);
         public string GradeName => Upgrades.GradeName(grade);
         Texture2D icon;
         bool iconLoaded;
-        /// <summary>The item's picture (Resources/ItemIcons/&lt;id&gt;), null if there is none.</summary>
+        /// <summary>
+        /// The item's icon: its picture (Resources/ItemIcons/&lt;id&gt;, transparent) over the background of its grade
+        /// (Resources/ItemIcons/Grades/&lt;grade&gt;), composed once (<see cref="ItemIconArt"/>); null if it has no picture.
+        /// </summary>
         public Texture2D Icon
         {
             get
             {
-                if (!iconLoaded) { iconLoaded = true; icon = Resources.Load<Texture2D>("ItemIcons/" + id); }
+                if (!iconLoaded) { iconLoaded = true; icon = ItemIconArt.Compose(id, grade); }
                 return icon;
             }
         }
     }
 
     /// <summary>
+    /// Item icons are composed at run time from a transparent picture and a grade background, so a grade change in the
+    /// catalog changes the icon's frame with it. Composed on the CPU once per item (the sources import readable and
+    /// uncompressed).
+    /// </summary>
+    public static class ItemIconArt
+    {
+        const int Size = 256, Inset = 18;
+        static readonly System.Collections.Generic.Dictionary<UpgradeGrade, Texture2D> backgrounds = new System.Collections.Generic.Dictionary<UpgradeGrade, Texture2D>();
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics() => backgrounds.Clear();
+
+        static Texture2D Background(UpgradeGrade g)
+        {
+            if (!backgrounds.TryGetValue(g, out var t)) backgrounds[g] = t = Resources.Load<Texture2D>("ItemIcons/Grades/" + g);
+            return t;
+        }
+
+        public static Texture2D Compose(string id, UpgradeGrade grade)
+        {
+            var art = Resources.Load<Texture2D>("ItemIcons/" + id);
+            var bg = Background(grade);
+            if (art == null || bg == null || !art.isReadable || !bg.isReadable) return art;
+            var px = new Color32[Size * Size];
+            const float shadowAlpha = 0.35f;
+            int s = Size - 2 * Inset;
+            for (int y = 0; y < Size; y++)
+                for (int x = 0; x < Size; x++)
+                {
+                    // Texture rows run bottom-up, so "down" on screen is -y.
+                    Color c = bg.GetPixelBilinear((x + 0.5f) / Size, (y + 0.5f) / Size);
+                    float sa = ArtSample(art, x - 3, y + 5, s).a * shadowAlpha;   // drop shadow: 3 px right, 5 px down
+                    c = new Color(c.r * (1f - sa), c.g * (1f - sa), c.b * (1f - sa), c.a);
+                    var a = ArtSample(art, x, y, s);
+                    px[y * Size + x] = new Color(Mathf.Lerp(c.r, a.r, a.a), Mathf.Lerp(c.g, a.g, a.a), Mathf.Lerp(c.b, a.b, a.a), Mathf.Max(c.a, a.a));
+                }
+            var tex = new Texture2D(Size, Size, TextureFormat.RGBA32, false) { name = id, wrapMode = TextureWrapMode.Clamp };
+            tex.SetPixels32(px);
+            tex.Apply(false, true);
+            return tex;
+        }
+
+        /// <summary>The picture at icon pixel (x, y): it fills the icon inset by <see cref="Inset"/>; clear outside.</summary>
+        static Color ArtSample(Texture2D art, int x, int y, int s)
+        {
+            float u = (x - Inset + 0.5f) / s, v = (y - Inset + 0.5f) / s;
+            return u < 0f || u > 1f || v < 0f || v > 1f ? Color.clear : art.GetPixelBilinear(u, v);
+        }
+    }
+
+    /// <summary>
     /// Stat definitions for items: names, the 1-point value of each stat (design doc §2.1, used for the ▲ arrows), floors
-    /// and how a value is shown. Level-up choices: three cards keep one; a boss chest five cards keep two
+    /// and how a value is shown. Level-up choices: three cards keep one; a boss chest five cards keep one
     /// (<see cref="ItemCatalog.Roll"/> picks them).
     /// </summary>
     public static class Upgrades
     {
         public const int Offered = 3, Picks = 1;
-        /// <summary>A boss chest: five offered, two kept.</summary>
-        public const int BossOffered = 5, BossPicks = 2;
+        /// <summary>A boss chest: five offered, one kept.</summary>
+        public const int BossOffered = 5, BossPicks = 1;
 
         public struct UpgradeDef
         {
-            public string title;
+            public string titleKo, titleEn;
             public float step;     // one point (1P) of this stat
             public float cap;      // ∞ when uncapped
             public float floor;    // lowest a drawback can take it
             public bool percent;   // shown as a percentage (multiplier stats)
             public bool whole;     // whole numbers (flasks, charges)
-            public string desc;    // what it does (the pause menu's stats tab)
+            public string descKo, descEn;    // what it does (the pause menu's stats tab)
+            /// <summary>The stat's name in the chosen language (<see cref="Loc"/>).</summary>
+            public string title => Loc.T(titleKo, titleEn);
+            /// <summary>What it does, in the chosen language.</summary>
+            public string desc => Loc.T(descKo, descEn);
         }
 
         static readonly float Inf = float.PositiveInfinity;
 
         static readonly Dictionary<UpgradeKind, UpgradeDef> defs = new Dictionary<UpgradeKind, UpgradeDef>
         {
-            { UpgradeKind.AttackPower,   new UpgradeDef { title = "공격력",        step = 0.05f, cap = Inf, floor = 0.3f,  percent = true, desc = "킹이 직접 휘두르는 공격(약공격·강공격·E 스킬과 그 복제)의 피해 배율. 아이템 파생 피해에는 곱해지지 않습니다." } },
-            { UpgradeKind.Damage,        new UpgradeDef { title = "데미지",        step = 0.05f, cap = Inf, floor = -0.5f, percent = true, desc = "모든 피해(직접·복제·파생)에 곱해지는 최종 피해 증가. 음수가 되면 피해가 줄어듭니다." } },
-            { UpgradeKind.AttackSpeed,   new UpgradeDef { title = "공격 속도",     step = 0.05f, cap = Inf, floor = 0.4f,  percent = true, desc = "공격 동작(준비·휘두르기·회복) 속도. 상한 없음. 강공격 차징 시간에는 영향이 없습니다." } },
-            { UpgradeKind.AttackRange,   new UpgradeDef { title = "공격 범위",     step = 0.07f, cap = Inf, floor = 0.5f,  percent = true, desc = "공격이 닿는 거리와 크기. 상한 없음." } },
-            { UpgradeKind.CritChance,    new UpgradeDef { title = "치명타 확률",   step = 0.06f, cap = Inf, floor = 0f,    percent = true, desc = "공격이 치명타가 될 확률. 상한 없음 (100%면 모든 공격이 치명타)." } },
-            { UpgradeKind.CritDamage,    new UpgradeDef { title = "치명타 피해",   step = 0.25f, cap = Inf, floor = 1.2f,  percent = true, desc = "치명타의 피해 배율. 기본 150%, 최저 120%." } },
-            { UpgradeKind.StaggerPower,  new UpgradeDef { title = "경직 피해",     step = 0.1f,  cap = Inf, floor = 0.5f,  percent = true, desc = "공격이 적의 경직도를 깎는 양. 경직도가 다 깎인 적은 기절해 움직이지 못합니다." } },
-            { UpgradeKind.MaxHealth,     new UpgradeDef { title = "최대 체력",     step = 10f,   cap = Inf, floor = 30f,   desc = "최대 체력. 늘어난 만큼 바로 회복됩니다." } },
-            { UpgradeKind.Defense,       new UpgradeDef { title = "방어력",        step = 8f,    cap = Inf, floor = -60f,  desc = "받는 피해 = 피해 × 100 / (100 + 방어력). 음수가 되면 받는 피해가 늘어납니다 (−30이면 약 1.4배)." } },
-            { UpgradeKind.HealthRegen,   new UpgradeDef { title = "체력 재생",     step = 0.2f,  cap = Inf, floor = 0f,    desc = "초당 회복하는 체력. 피해를 받으면 3초간 멈춥니다." } },
-            { UpgradeKind.XpGain,        new UpgradeDef { title = "경험치 획득",   step = 0.1f,  cap = Inf, floor = 0.1f,  percent = true, desc = "기물을 잡을 때 얻는 경험치 배율." } },
-            { UpgradeKind.HealAmount,    new UpgradeDef { title = "회복약 회복량", step = 4f,    cap = Inf, floor = 5f,    desc = "회복약 하나가 회복하는 체력." } },
-            { UpgradeKind.Flask,         new UpgradeDef { title = "회복약 획득",   step = 1f,    cap = Inf, floor = 1f,    whole = true, desc = "회복약을 바로 얻습니다. 가질 수 있는 수(기본 3개)를 넘으면 그 이상은 버려집니다." } },
-            { UpgradeKind.LifeSteal,     new UpgradeDef { title = "흡혈",          step = 1.5f,  cap = Inf, floor = 0f,    desc = "기물을 잡을 때마다 흡혈 수치만큼 체력 회복 (흡혈 5면 처치마다 5)." } },
-            { UpgradeKind.MoveSpeed,     new UpgradeDef { title = "이동 속도",     step = 0.1f,  cap = Inf, floor = 0.7f,  percent = true, desc = "걷기·달리기 속도." } },
-            { UpgradeKind.DodgeRecharge, new UpgradeDef { title = "회피 충전 속도", step = 0.2f, cap = Inf, floor = 0.3f,  percent = true, desc = "회피 횟수가 다시 차는 속도." } },
-            { UpgradeKind.MaxDodges,     new UpgradeDef { title = "회피 횟수",     step = 1f,    cap = Inf, floor = 1f,    whole = true, desc = "연달아 쓸 수 있는 회피(무적 구르기) 수." } },
-            { UpgradeKind.MaxStamina,    new UpgradeDef { title = "최대 기력",     step = 15f,   cap = Inf, floor = 30f,   desc = "최대 기력. 공격·강공격·달리기에 쓰입니다." } },
-            { UpgradeKind.StaminaRegen,  new UpgradeDef { title = "기력 회복 속도", step = 0.2f, cap = Inf, floor = 0.5f,  percent = true, desc = "기력이 다시 차는 속도." } },
-            { UpgradeKind.AttackCost,    new UpgradeDef { title = "공격 기력 절약", step = 0.08f, cap = Inf, floor = 0f,   percent = true, desc = "일반공격의 기력 소모와 강공격 차징 중 초당 기력 소모 감소. 강공격은 최소 차징만큼의 기력이 있어야 모으기 시작합니다." } },
+            { UpgradeKind.AttackPower,   new UpgradeDef { titleKo = "공격력",        titleEn = "Attack",         step = 0.05f, cap = Inf, floor = 0.3f,  percent = true, descKo = "킹이 직접 휘두르는 공격(약공격·강공격·E 스킬과 그 복제)의 피해 배율. 아이템 파생 피해에는 곱해지지 않습니다.", descEn = "Damage multiplier of the King's own attacks (Light, Heavy, E skills and their copies). Not applied to item-derived damage." } },
+            { UpgradeKind.Damage,        new UpgradeDef { titleKo = "데미지",        titleEn = "Damage",         step = 0.05f, cap = Inf, floor = -0.5f, percent = true, descKo = "모든 피해(직접·복제·파생)에 곱해지는 최종 피해 증가. 음수가 되면 피해가 줄어듭니다.", descEn = "Final bonus on all damage (direct, copied, derived). Below zero, damage drops." } },
+            { UpgradeKind.AttackSpeed,   new UpgradeDef { titleKo = "공격 속도",     titleEn = "Attack Speed",   step = 0.05f, cap = Inf, floor = 0.4f,  percent = true, descKo = "공격 동작(준비·휘두르기·회복) 속도. 상한 없음. 무쌍에서는 강공격 차징과 공전 탄환 재장전도 빨라집니다.", descEn = "Speed of attack motions (wind-up, swing, recovery). No cap. In Musou it also speeds Heavy charge and Orbiting Rounds reload." } },
+            { UpgradeKind.AttackRange,   new UpgradeDef { titleKo = "공격 범위",     titleEn = "Attack Range",   step = 0.07f, cap = Inf, floor = 0.5f,  percent = true, descKo = "공격이 닿는 거리와 크기. 상한 없음.", descEn = "Reach and size of attacks. No cap." } },
+            { UpgradeKind.CritChance,    new UpgradeDef { titleKo = "치명타 확률",   titleEn = "Crit Chance",    step = 0.06f, cap = Inf, floor = 0f,    percent = true, descKo = "공격이 치명타가 될 확률. 상한 없음 (100%면 모든 공격이 치명타).", descEn = "Chance an attack crits. No cap (at 100% every attack crits)." } },
+            { UpgradeKind.CritDamage,    new UpgradeDef { titleKo = "치명타 피해",   titleEn = "Crit Damage",    step = 0.25f, cap = Inf, floor = 1.2f,  percent = true, descKo = "치명타의 피해 배율. 기본 150%, 최저 120%.", descEn = "Damage multiplier of crits. Base 150%, min 120%." } },
+            { UpgradeKind.StaggerPower,  new UpgradeDef { titleKo = "경직 피해",     titleEn = "Stagger Power",  step = 0.1f,  cap = Inf, floor = 0.5f,  percent = true, descKo = "공격이 적의 경직도를 깎는 양. 경직도가 다 깎인 적은 기절해 움직이지 못합니다.", descEn = "How much Stagger attacks deal. Enemies fully staggered are stunned in place." } },
+            { UpgradeKind.MaxHealth,     new UpgradeDef { titleKo = "최대 체력",     titleEn = "Max HP",         step = 10f,   cap = Inf, floor = 30f,   descKo = "최대 체력. 늘어난 만큼 바로 회복됩니다.", descEn = "Maximum HP. The amount gained is healed at once." } },
+            { UpgradeKind.Defense,       new UpgradeDef { titleKo = "방어력",        titleEn = "Defense",        step = 8f,    cap = Inf, floor = -60f,  descKo = "받는 피해 = 피해 × 100 / (100 + 방어력). 음수가 되면 받는 피해가 늘어납니다 (−30이면 약 1.4배).", descEn = "Damage taken = damage × 100 / (100 + Defense). Below zero, damage taken rises (about ×1.4 at −30)." } },
+            { UpgradeKind.HealthRegen,   new UpgradeDef { titleKo = "체력 재생",     titleEn = "HP Regen",       step = 0.2f,  cap = Inf, floor = 0f,    descKo = "초당 회복하는 체력. 피해를 받으면 3초간 멈춥니다.", descEn = "HP regained per second. Pauses for 3 s after taking damage." } },
+            { UpgradeKind.XpGain,        new UpgradeDef { titleKo = "경험치 획득",   titleEn = "XP Gain",        step = 0.1f,  cap = Inf, floor = 0.1f,  percent = true, descKo = "기물을 잡을 때 얻는 경험치 배율.", descEn = "XP multiplier for capturing pieces." } },
+            { UpgradeKind.HealAmount,    new UpgradeDef { titleKo = "회복약 회복량", titleEn = "Flask Heal",     step = 4f,    cap = Inf, floor = 5f,    descKo = "회복약 하나가 회복하는 체력.", descEn = "HP restored by one flask." } },
+            { UpgradeKind.Flask,         new UpgradeDef { titleKo = "회복약 획득",   titleEn = "Flasks",         step = 1f,    cap = Inf, floor = 1f,    whole = true, descKo = "회복약을 바로 얻습니다. 가질 수 있는 수(기본 3개)를 넘으면 그 이상은 버려집니다.", descEn = "Gain flasks at once. Any beyond the limit (3 by default) are lost." } },
+            { UpgradeKind.LifeSteal,     new UpgradeDef { titleKo = "흡혈",          titleEn = "Life Steal",     step = 1.5f,  cap = Inf, floor = 0f,    descKo = "기물을 잡을 때마다 흡혈 수치만큼 체력 회복 (흡혈 5면 처치마다 5).", descEn = "Heals this much HP per piece captured (Life Steal 5: 5 per kill)." } },
+            { UpgradeKind.MoveSpeed,     new UpgradeDef { titleKo = "이동 속도",     titleEn = "Move Speed",     step = 0.1f,  cap = Inf, floor = 0.7f,  percent = true, descKo = "걷기·달리기 속도.", descEn = "Walk and run speed." } },
+            { UpgradeKind.DodgeRecharge, new UpgradeDef { titleKo = "회피 충전 속도", titleEn = "Dodge Recharge", step = 0.2f, cap = Inf, floor = 0.3f,  percent = true, descKo = "회피 횟수가 다시 차는 속도.", descEn = "How fast Dodges recharge." } },
+            { UpgradeKind.MaxDodges,     new UpgradeDef { titleKo = "회피 횟수",     titleEn = "Dodges",         step = 1f,    cap = Inf, floor = 1f,    whole = true, descKo = "연달아 쓸 수 있는 회피(무적 구르기) 수.", descEn = "Dodges (invincible rolls) usable in a row." } },
+            { UpgradeKind.MaxStamina,    new UpgradeDef { titleKo = "최대 기력",     titleEn = "Max Stamina",    step = 15f,   cap = Inf, floor = 30f,   descKo = "최대 기력. 공격·강공격·달리기에 쓰입니다.", descEn = "Maximum Stamina. Used by attacks, Heavy Attacks and running." } },
+            { UpgradeKind.StaminaRegen,  new UpgradeDef { titleKo = "기력 회복 속도", titleEn = "Stamina Regen", step = 0.2f, cap = Inf, floor = 0.5f,  percent = true, descKo = "기력이 다시 차는 속도.", descEn = "How fast Stamina refills." } },
+            { UpgradeKind.AttackCost,    new UpgradeDef { titleKo = "공격 기력 절약", titleEn = "Stamina Saver", step = 0.08f, cap = Inf, floor = 0f,   percent = true, descKo = "일반공격의 기력 소모와 강공격 차징 중 초당 기력 소모 감소. 강공격은 최소 차징만큼의 기력이 있어야 모으기 시작합니다.", descEn = "Cuts Light Attack Stamina cost and the drain while charging a Heavy. A Heavy needs Stamina for its minimum charge to start." } },
         };
 
         public static UpgradeDef Def(UpgradeKind k) => defs[k];
 
         static readonly string[] GradeNames = { "일반", "희귀", "영웅", "전설" };
-        public static string GradeName(UpgradeGrade g) => GradeNames[(int)g];
+        static readonly string[] GradeNamesEn = { "Common", "Rare", "Epic", "Legendary" };
+        public static string GradeName(UpgradeGrade g) => (Loc.En ? GradeNamesEn : GradeNames)[(int)g];
 
         public static float Current(PlayerStats s, UpgradeKind k) => k switch
         {
@@ -310,18 +397,23 @@ namespace KingLastPiece
             foreach (var fx in item.effects) if (fx.kind != UpgradeKind.Flask) Set(s, fx.kind, After(s, fx));
         }
 
-        /// <summary>"▲▲" / "▼" for the delta: one arrow per point (§2.1), at least one.</summary>
+        /// <summary>One ▲/▼ arrow stands for this many points (§2.1) [제안 - 개발 기본값]: the 무쌍 items' bigger numbers
+        /// read as a few arrows, not a row of them.</summary>
+        const float PointsPerArrow = 3f;
+        const int MaxArrows = 5;
+
+        /// <summary>"▲▲" / "▼" for the delta: one arrow per <see cref="PointsPerArrow"/> points (§2.1), at least one.</summary>
         public static string Arrows(StatDelta fx)
         {
-            int n = Mathf.Clamp(Mathf.RoundToInt(Mathf.Abs(fx.amount) / Def(fx.kind).step), 1, 9);
+            int n = Mathf.Clamp(Mathf.RoundToInt(Mathf.Abs(fx.amount) / (Def(fx.kind).step * PointsPerArrow)), 1, MaxArrows);
             return new string(fx.amount >= 0f ? '▲' : '▼', n);
         }
 
-        /// <summary>A stat's value as shown: "85%" / "3" / "1.5%" / "0.3/초".</summary>
+        /// <summary>A stat's value as shown: "85%" / "3" / "1.5%" / "0.3/초" ("0.3/s").</summary>
         public static string Format(UpgradeKind k, float v)
         {
             var d = Def(k);
-            if (k == UpgradeKind.HealthRegen) return $"{v:0.0#}/초";
+            if (k == UpgradeKind.HealthRegen) return Loc.En ? $"{v:0.0#}/s" : $"{v:0.0#}/초";
             if (k == UpgradeKind.LifeSteal) return Mathf.Abs(v - Mathf.Round(v)) > 0.05f ? $"{v:0.0}" : Mathf.RoundToInt(v).ToString();
             if (!d.percent) return Mathf.RoundToInt(v).ToString();
             float pct = v * 100f;
@@ -329,7 +421,8 @@ namespace KingLastPiece
         }
 
         /// <summary>"85% → 95%" preview of one delta of an item.</summary>
-        public static string Preview(PlayerStats s, StatDelta fx) => fx.kind == UpgradeKind.Flask ? $"+{Mathf.RoundToInt(fx.amount)}개"
+        public static string Preview(PlayerStats s, StatDelta fx) => fx.kind == UpgradeKind.Flask
+            ? (Loc.En ? $"+{Mathf.RoundToInt(fx.amount)}" : $"+{Mathf.RoundToInt(fx.amount)}개")
             : $"{Format(fx.kind, Current(s, fx.kind))} → {Format(fx.kind, After(s, fx))}";
     }
 }

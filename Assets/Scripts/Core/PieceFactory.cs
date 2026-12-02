@@ -27,6 +27,17 @@ namespace KingLastPiece
             return t;
         }
 
+        /// <summary>
+        /// A small visual-effect primitive (sparks, rings, slash strips, flashes, cracks): a <see cref="Part"/> that casts no
+        /// shadow — its shadow is a few pixels at most, while every caster adds to the shadow pass.
+        /// </summary>
+        public static Transform FxPart(PrimitiveType type, Transform parent, Vector3 pos, Vector3 scale, Material mat, Vector3 euler = default)
+        {
+            var t = Part(type, parent, pos, scale, mat, euler);
+            t.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            return t;
+        }
+
         public static Transform Build(PieceType type, Transform parent, bool white)
         {
             var root = new GameObject(type + "_Model").transform;
@@ -203,6 +214,263 @@ namespace KingLastPiece
             Bounds b = renderers[0].bounds;
             for (int i = 1; i < renderers.Length; i++) b.Encapsulate(renderers[i].bounds);
             return b;
+        }
+    }
+
+    /// <summary>
+    /// 무쌍 mode: the common pieces' models (the hierarchy under an enemy's root) are reused instead of being destroyed
+    /// and built again, so a horde no longer instantiates a model per piece. Only the model is kept: the enemy component
+    /// and everything it adds are made afresh for every piece. A model remembers its pristine state when it is made and
+    /// gets exactly that back before reuse: its own hierarchy only (anything parented or added to it since is destroyed),
+    /// active flags, layers, tags, sibling order, local transforms, renderer materials and settings with no property
+    /// blocks, and meshes (a chipped piece's own copy gives way to the shared intact mesh). A released model waits
+    /// <see cref="ReuseDelayFrames"/> frames, so whatever still tracks it (hit effects riding on a piece) sees it gone first.
+    /// </summary>
+    internal static class PieceModelPool
+    {
+        const int ReuseDelayFrames = 2;
+
+        internal sealed class Entry
+        {
+            internal Transform model;
+            internal System.Type owner;
+            internal PieceType type;
+            internal Node[] nodes;
+            internal RendererState[] renderers;
+            internal MeshFilter[] filters;
+            internal Mesh[] meshes;
+            internal int releasedFrame;
+        }
+
+        internal struct Node
+        {
+            public Transform t, parent;
+            public GameObject go;
+            public Transform[] children;
+            public Component[] components;
+            public int sibling, layer;
+            public string tag;
+            public bool active;
+            public Vector3 position, scale;
+            public Quaternion rotation;
+        }
+
+        internal struct RendererState
+        {
+            public Renderer r;
+            public Material[] materials;
+            public bool enabled, receiveShadows, allowOcclusionWhenDynamic, forceRenderingOff;
+            public UnityEngine.Rendering.ShadowCastingMode shadows;
+            public uint renderingLayerMask;
+            public UnityEngine.Rendering.LightProbeUsage lightProbes;
+            public UnityEngine.Rendering.ReflectionProbeUsage reflectionProbes;
+            public MotionVectorGenerationMode motionVectors;
+            public int sortingLayerID, sortingOrder, rendererPriority;
+            public Transform probeAnchor;
+        }
+
+        static readonly Dictionary<System.Type, Queue<Entry>[]> queues = new Dictionary<System.Type, Queue<Entry>[]>();
+        static readonly List<Transform> transformScratch = new List<Transform>();
+        static readonly List<Component> componentScratch = new List<Component>();
+        static readonly List<Renderer> rendererScratch = new List<Renderer>();
+        static readonly List<MeshFilter> filterScratch = new List<MeshFilter>();
+        static readonly List<Material> materialScratch = new List<Material>();
+        static Transform root;
+        static bool hadRoot;
+
+        /// <summary>The piece kinds whose models are reused (the boss colossus and the training dummy are not).</summary>
+        internal static bool Pools(System.Type owner) =>
+            owner == typeof(PawnEnemy) || owner == typeof(KnightEnemy) || owner == typeof(BishopEnemy) ||
+            owner == typeof(RookEnemy) || owner == typeof(QueenEnemy);
+
+        /// <summary>The pool's (inactive) holder in the current scene; a scene change took the old one and its models.</summary>
+        static bool Alive()
+        {
+            if (root != null) return true;
+            if (hadRoot)
+            {
+                queues.Clear();
+                hadRoot = false;
+            }
+            return false;
+        }
+
+        static Transform Root()
+        {
+            if (Alive()) return root;
+            var go = new GameObject("Piece Model Pool");
+            go.SetActive(false);
+            root = go.transform;
+            hadRoot = true;
+            return root;
+        }
+
+        static Queue<Entry> QueueOf(System.Type owner, PieceType type)
+        {
+            if (!queues.TryGetValue(owner, out var byType))
+                queues[owner] = byType = new Queue<Entry>[(int)PieceType.Megatron + 1];
+            return byType[(int)type] ??= new Queue<Entry>();
+        }
+
+        /// <summary>A model just made (before the piece sets it up): remembers its pristine state for later reuse.</summary>
+        internal static Entry Track(System.Type owner, PieceType type, Transform model)
+        {
+            model.GetComponentsInChildren(true, transformScratch);
+            var nodes = new Node[transformScratch.Count];
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                var t = transformScratch[i];
+                var go = t.gameObject;
+                var children = new Transform[t.childCount];
+                for (int c = 0; c < children.Length; c++) children[c] = t.GetChild(c);
+                go.GetComponents(componentScratch);
+                nodes[i] = new Node
+                {
+                    t = t, parent = t.parent, go = go, children = children, components = componentScratch.ToArray(),
+                    sibling = t.GetSiblingIndex(), layer = go.layer, tag = go.tag, active = go.activeSelf,
+                    position = t.localPosition, rotation = t.localRotation, scale = t.localScale,
+                };
+            }
+            transformScratch.Clear();
+            componentScratch.Clear();
+
+            model.GetComponentsInChildren(true, rendererScratch);
+            var renderers = new RendererState[rendererScratch.Count];
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                var r = rendererScratch[i];
+                renderers[i] = new RendererState
+                {
+                    r = r, materials = r.sharedMaterials, enabled = r.enabled, receiveShadows = r.receiveShadows,
+                    allowOcclusionWhenDynamic = r.allowOcclusionWhenDynamic, forceRenderingOff = r.forceRenderingOff,
+                    shadows = r.shadowCastingMode, renderingLayerMask = r.renderingLayerMask, lightProbes = r.lightProbeUsage,
+                    reflectionProbes = r.reflectionProbeUsage, motionVectors = r.motionVectorGenerationMode,
+                    sortingLayerID = r.sortingLayerID, sortingOrder = r.sortingOrder, rendererPriority = r.rendererPriority,
+                    probeAnchor = r.probeAnchor,
+                };
+            }
+            rendererScratch.Clear();
+
+            model.GetComponentsInChildren(true, filterScratch);
+            var filters = filterScratch.ToArray();
+            var meshes = new Mesh[filters.Length];
+            for (int i = 0; i < filters.Length; i++) meshes[i] = filters[i].sharedMesh;
+            filterScratch.Clear();
+
+            return new Entry { model = model, owner = owner, type = type, nodes = nodes, renderers = renderers, filters = filters, meshes = meshes };
+        }
+
+        /// <summary>
+        /// The piece is gone (where its root used to be destroyed): what was parented or added to its model goes now, as it
+        /// went with the root, and the model waits, inactive, for the next piece of its kind.
+        /// </summary>
+        internal static void Release(Entry e)
+        {
+            if (e == null || e.model == null) return;
+            var holder = Root();
+            if (!RemoveAdditions(e, false))
+            {
+                Object.Destroy(e.model.gameObject);
+                return;
+            }
+            e.model.SetParent(holder, false);
+            e.releasedFrame = Time.frameCount;
+            QueueOf(e.owner, e.type).Enqueue(e);
+        }
+
+        /// <summary>A released model of this kind, back in its pristine state (still under the inactive pool), or null.</summary>
+        internal static Entry Take(System.Type owner, PieceType type)
+        {
+            if (!Alive() || !queues.TryGetValue(owner, out var byType)) return null;
+            var q = byType[(int)type];
+            while (q != null && q.Count > 0)
+            {
+                var e = q.Peek();
+                // Oldest first: if this one is too recent, so are the rest.
+                if (e.model != null && Time.frameCount < e.releasedFrame + ReuseDelayFrames) return null;
+                q.Dequeue();
+                if (e.model == null) continue;
+                if (Restore(e)) return e;
+                Object.Destroy(e.model.gameObject);
+            }
+            return null;
+        }
+
+        /// <summary>Destroys the children and components that are not the model's own. False if a part of the model is gone.</summary>
+        static bool RemoveAdditions(Entry e, bool immediate)
+        {
+            for (int i = 0; i < e.nodes.Length; i++)
+            {
+                var n = e.nodes[i];
+                if (n.t == null) return false;
+                for (int c = n.t.childCount - 1; c >= 0; c--)
+                {
+                    var child = n.t.GetChild(c);
+                    if (System.Array.IndexOf(n.children, child) >= 0) continue;
+                    if (immediate) Object.DestroyImmediate(child.gameObject);
+                    else Object.Destroy(child.gameObject);
+                }
+                n.go.GetComponents(componentScratch);
+                foreach (var component in componentScratch)
+                {
+                    if (component == null || System.Array.IndexOf(n.components, component) >= 0) continue;
+                    if (immediate) Object.DestroyImmediate(component);
+                    else Object.Destroy(component);
+                }
+                componentScratch.Clear();
+            }
+            return true;
+        }
+
+        static bool Restore(Entry e)
+        {
+            if (!RemoveAdditions(e, true)) return false;
+            for (int i = 0; i < e.nodes.Length; i++)
+            {
+                var n = e.nodes[i];
+                // The model's root moves between pieces; every part below it must still sit where it was made.
+                if (i > 0)
+                {
+                    if (n.t.parent != n.parent) return false;
+                    if (n.t.GetSiblingIndex() != n.sibling) n.t.SetSiblingIndex(n.sibling);
+                }
+                if (n.go.layer != n.layer) n.go.layer = n.layer;
+                if (!n.go.CompareTag(n.tag)) n.go.tag = n.tag;
+                if (n.go.activeSelf != n.active) n.go.SetActive(n.active);
+                n.t.SetLocalPositionAndRotation(n.position, n.rotation);
+                n.t.localScale = n.scale;
+            }
+            foreach (var s in e.renderers)
+            {
+                var r = s.r;
+                if (r == null) return false;
+                r.GetSharedMaterials(materialScratch);
+                bool same = materialScratch.Count == s.materials.Length;
+                for (int m = 0; same && m < s.materials.Length; m++) same = materialScratch[m] == s.materials[m];
+                materialScratch.Clear();
+                if (!same) r.sharedMaterials = s.materials;
+                if (r.HasPropertyBlock()) r.SetPropertyBlock(null);
+                r.enabled = s.enabled;
+                r.receiveShadows = s.receiveShadows;
+                r.allowOcclusionWhenDynamic = s.allowOcclusionWhenDynamic;
+                r.forceRenderingOff = s.forceRenderingOff;
+                r.shadowCastingMode = s.shadows;
+                r.renderingLayerMask = s.renderingLayerMask;
+                r.lightProbeUsage = s.lightProbes;
+                r.reflectionProbeUsage = s.reflectionProbes;
+                r.motionVectorGenerationMode = s.motionVectors;
+                r.sortingLayerID = s.sortingLayerID;
+                r.sortingOrder = s.sortingOrder;
+                r.rendererPriority = s.rendererPriority;
+                r.probeAnchor = s.probeAnchor;
+            }
+            for (int i = 0; i < e.filters.Length; i++)
+            {
+                var f = e.filters[i];
+                if (f == null) return false;
+                if (f.sharedMesh != e.meshes[i]) f.sharedMesh = e.meshes[i];
+            }
+            return true;
         }
     }
 }

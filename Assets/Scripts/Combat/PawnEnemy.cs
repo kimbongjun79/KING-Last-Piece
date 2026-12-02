@@ -18,7 +18,7 @@ namespace KingLastPiece
 
         protected override void Configure()
         {
-            DisplayName = "흑색 폰";
+            SetDisplayName("흑색 폰", "Black Pawn");
             SetHealth(Balance.D.pawn.health);
             SetRadius(0.45f);
             moveSpeed = 2.6f;
@@ -69,7 +69,8 @@ namespace KingLastPiece
 
         AttackPlan ThrustPlan(Vector3 dir, float windup, float recover, float length) => new AttackPlan
         {
-            kind = AtkKind.Lunge, dir = dir, windup = windup, active = 0.2f, recover = recover,
+            // 0.3 s, eased in and out (EnemyBase): the thrust reaches the King ≈ 0.1 s after the wind-up [제안 - 개발 기본값].
+            kind = AtkKind.Lunge, dir = dir, windup = windup, active = 0.3f, recover = recover,
             length = length, damage = 10f, poise = 15f, radius = 0.7f, trackUntil = 0f
         };
 

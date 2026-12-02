@@ -39,25 +39,47 @@ namespace KingLastPiece
 
         /// <summary>The training ground's areas, in the order of the area menu.</summary>
         public enum Area { Dummies, Sparring, Boss, Items, Motion }
-        public static readonly string[] AreaNames = { "허수아비 훈련장", "실전 대련장", "보스 훈련장", "아이템 연구소", "강공격 모션 비교" };
-        public static readonly string[] AreaLines =
+        static readonly string[] AreaNamesKo = { "허수아비 훈련장", "실전 대련장", "보스 훈련장", "아이템 연구소", "강공격 모션 비교" };
+        static readonly string[] AreaNamesEn = { "Dummy Yard", "Sparring Ring", "Boss Practice", "Item Lab", "Heavy Motion Test" };
+        static readonly string[] AreaLinesKo =
         {
             "허수아비 6개 — 콤보 범위와 타격감",
             "흑색 기물 소환 — 일반 · 다크 단계 선택",
             "체스메가트론 — 패턴과 완벽한 회피 반격",
-            "아이템을 클릭해 바로 적용",
+            "아이템 조합 장착·초기화, 허수아비와 실제 기물에 효과 시험",
             "강공격 모션 3안을 허수아비로 비교",
         };
+        static readonly string[] AreaLinesEn =
+        {
+            "6 dummies — combo range and hit feel",
+            "Summon black pieces — Normal or Dark tier",
+            "Chess Megatron — patterns and Perfect Dodge counters",
+            "Equip/reset item builds, test on dummies and pieces",
+            "Compare 3 Heavy Attack motions on dummies",
+        };
+        /// <summary>The areas' names in the chosen language (area menu order).</summary>
+        public static string[] AreaNames => Loc.En ? AreaNamesEn : AreaNamesKo;
+        /// <summary>The areas' one-line descriptions in the chosen language.</summary>
+        public static string[] AreaLines => Loc.En ? AreaLinesEn : AreaLinesKo;
 
         // Heavy-cut comparison: three starting spots side by side, a dummy in front of each.
         static readonly float[] MotionX = { -5.5f, 0f, 5.5f };
-        public static readonly string[] MotionNames = { "1. 탄력형", "2. 균형형", "3. 무게형" };
-        public static readonly string[] MotionDetails =
+        static readonly string[] MotionNamesKo = { "1. 탄력형", "2. 균형형", "3. 무게형" };
+        static readonly string[] MotionNamesEn = { "1. Springy", "2. Balanced", "3. Weighty" };
+        static readonly string[] MotionDetailsKo =
         {
             "준비 0.68 · 높이 2.15 · X 0.88 · 머리 착지 0.96 · 복귀 1.32",
             "준비 0.72 · 높이 2.40 · X 0.92 · 머리 착지 1.00 · 복귀 1.36",
             "준비 0.75 · 높이 2.60 · X 0.97 · 머리 착지 1.05 · 복귀 1.41",
         };
+        static readonly string[] MotionDetailsEn =
+        {
+            "Windup 0.68 · Height 2.15 · X 0.88 · Head land 0.96 · Recover 1.32",
+            "Windup 0.72 · Height 2.40 · X 0.92 · Head land 1.00 · Recover 1.36",
+            "Windup 0.75 · Height 2.60 · X 0.97 · Head land 1.05 · Recover 1.41",
+        };
+        public static string[] MotionNames => Loc.En ? MotionNamesEn : MotionNamesKo;
+        public static string[] MotionDetails => Loc.En ? MotionDetailsEn : MotionDetailsKo;
         // The old leaping cuts, kept for comparison: the game's heavy is now the charged rush (every other area).
         // Built in Awake: the attack styles read the balance sheet (Resources.Load), which Unity forbids while the
         // component is being constructed — a static initializer here would run then.
@@ -165,8 +187,14 @@ namespace KingLastPiece
             Current = area;
             AreaMenuOpen = false;
             ItemPanelOpen = area == Area.Items;
+            if (area == Area.Items && !EndlessBase)
+            {
+                EndlessBase = true;
+                ResetItems();
+            }
             ApplyCursor();
             ResetLab();
+            if (area == Area.Items) ResetDamageMeter();
             game.ShowBanner(AreaNames[(int)area]);
             Sfx.Play("UI_Confirm");
         }
@@ -180,11 +208,15 @@ namespace KingLastPiece
             game.Rig.Snap();
         }
 
-        /// <summary>Gives the King an item now (a held special item, or one it excludes, is refused).</summary>
+        /// <summary>Gives an offerable item to the King; the same core-slot exclusions apply as in a real run.</summary>
         public void GiveItem(Item item)
         {
             var p = game.Player;
-            if (item.IsSpecial && !Upgrades.Useful(p.Stats, item, p.Items)) { Sfx.Play("UI_Back"); return; }
+            if (item == null || !ItemCatalog.Offerable(item, p))
+            {
+                Sfx.Play("UI_Back");
+                return;
+            }
             p.ApplyItem(item);
             Sfx.Play("UI_Confirm");
         }
@@ -200,6 +232,129 @@ namespace KingLastPiece
         {
             EndlessBase = !EndlessBase;
             ResetItems();
+        }
+
+        // ---------------------------------------------------------------- item lab: build presets and damage meter
+        // (design doc king-musou-balance-plan-v0-1 §4 step 1: measure each build's damage at each point of a run)
+
+        /// <summary>The three reference builds, items in the order a run would pick them (cores first). Each item once,
+        /// as in a run. [제안 - 개발 기본값]: the measurement reference, not a recommended build.</summary>
+        static readonly (string name, string nameEn, string[] items)[] Presets =
+        {
+            ("근접 · 검무", "Melee · Sword Dance", new[]
+            {
+                "ks_tempest", "accel_gear", "s_overlord_token", "chain_lightning", "s_berserker_token", "s_destroyer_seal",
+                "s_dancer_seal", "overdrive", "s_headsman_token", "s_fate_orb", "s_sharp_scope", "king_heal",
+                "s_burning_whetstone", "s_swordsman_charm", "s_lucky_potato", "s_glass_claw", "s_sharp_powder",
+                "s_heavy_pole", "s_double_edge", "s_light_pole", "s_unyielding_orb", "s_alchemist_scale",
+            }),
+            ("공전 탄환", "Orbiting Rounds", new[]
+            {
+                "orbit_bullets", "magazine", "million_volt", "accel_gear", "ricochet", "s_overlord_token", "chain_lightning",
+                "s_berserker_token", "s_destroyer_seal", "s_dancer_seal", "s_headsman_token", "s_fate_orb", "ks_tempest",
+                "s_sharp_scope", "s_lucky_potato", "s_glass_claw", "s_burning_whetstone", "s_swordsman_charm",
+                "s_rusty_giantblade", "s_heavy_spear", "s_sharp_powder", "s_unyielding_orb",
+            }),
+            ("강공격 · 대지 폭발", "Heavy Attack · Earthwake", new[]
+            {
+                "ks_issen", "charge_up", "double_dash", "overcharge", "kill_reload", "s_overlord_token", "s_destroyer_seal",
+                "s_rusty_giantblade", "s_glass_claw", "chain_blast", "s_headsman_token", "s_fate_orb", "meteor",
+                "s_berserker_token", "s_lucky_potato", "s_burning_whetstone", "s_heavy_pole", "s_heavy_spear",
+                "s_sharp_powder", "s_long_fuse", "s_unyielding_orb", "s_sharp_lens",
+            }),
+        };
+        /// <summary>Points of a run the presets stand for, and the items a run has by then (level 20 at 20:00: a level
+        /// about every minute, boss chests at 5, 10 and 15 minutes).</summary>
+        static readonly int[] PresetMinutes = { 5, 10, 15, 20 };
+        static readonly int[] PresetItemCounts = { 6, 12, 17, 22 };
+        int presetMinute = PresetMinutes.Length - 1, presetKind = -1;
+
+        /// <summary>The preset on the King now ("" for none).</summary>
+        public string PresetLabel => presetKind < 0 ? "" : Loc.En
+            ? $"{Presets[presetKind].nameEn} · {PresetMinutes[presetMinute]} min ({PresetItemCounts[presetMinute]} items)"
+            : $"{Presets[presetKind].name} · {PresetMinutes[presetMinute]}분 ({PresetItemCounts[presetMinute]}개)";
+        public int PresetMinute => PresetMinutes[presetMinute];
+
+        /// <summary>
+        /// F5–F7: the 무쌍 starting King with that build's first items for the chosen minute (F8 cycles it). An item that
+        /// can't be offered yet (오버 드라이브 needs 200% attack speed) waits and is given as soon as the items after it
+        /// unlock it, still within the minute's item count.
+        /// </summary>
+        void ApplyPreset(int kind)
+        {
+            presetKind = kind;
+            EndlessBase = true;
+            game.Player.ResetStatsForLab(PlayerStats.EndlessStart());
+            var p = game.Player;
+            int want = PresetItemCounts[presetMinute], given = 0;
+            var waiting = new List<Item>();
+            foreach (var id in Presets[kind].items)
+            {
+                if (given >= want) break;
+                var it = ItemCatalog.Find(id);
+                if (it == null) { Debug.LogWarning($"[Preset] unknown item {id}"); continue; }
+                if (!ItemCatalog.Offerable(it, p)) { waiting.Add(it); continue; }
+                p.ApplyItem(it);
+                given++;
+                for (int i = 0; i < waiting.Count && given < want; i++)
+                {
+                    if (!ItemCatalog.Offerable(waiting[i], p)) continue;
+                    p.ApplyItem(waiting[i]);
+                    waiting.RemoveAt(i);
+                    given++;
+                    i = -1;   // one item may unlock another
+                }
+            }
+            foreach (var it in waiting) Debug.LogWarning($"[Preset] {it.id} not given (never offerable in this build)");
+            ResetDamageMeter();
+            game.ShowBanner(Loc.En ? $"Preset  ·  {PresetLabel}" : $"프리셋  ·  {PresetLabel}");
+            Sfx.Play("UI_Confirm");
+        }
+
+        void CyclePresetMinute()
+        {
+            presetMinute = (presetMinute + 1) % PresetMinutes.Length;
+            if (presetKind >= 0) ApplyPreset(presetKind);
+            else { game.ShowBanner(Loc.En ? $"Preset Time  ·  {PresetMinute} min" : $"프리셋 시점  ·  {PresetMinute}분"); Sfx.Play("UI_Confirm"); }
+        }
+
+        /// <summary>Damage meter window: the damage dealt over the last this many seconds.</summary>
+        public const int MeterSeconds = 10;
+        readonly float[] meterBuckets = new float[MeterSeconds];
+        int meterBucket;
+        float meterBucketAt, meterLastTotal, meterStartedAt;
+
+        /// <summary>Damage per second over the last <see cref="MeterSeconds"/> seconds (all targets).</summary>
+        public float MeterDps { get; private set; }
+        public float MeterPeak { get; private set; }
+        /// <summary>Damage since the meter was last reset (R or a preset), and for how long.</summary>
+        public float MeterTotal { get; private set; }
+        public float MeterSecondsRunning => Time.time - meterStartedAt;
+
+        void ResetDamageMeter()
+        {
+            System.Array.Clear(meterBuckets, 0, meterBuckets.Length);
+            meterLastTotal = game.Record.damageDealt;
+            meterBucketAt = meterStartedAt = Time.time;
+            MeterDps = MeterPeak = MeterTotal = 0f;
+        }
+
+        void UpdateDamageMeter()
+        {
+            float total = game.Record.damageDealt, dealt = total - meterLastTotal;
+            meterLastTotal = total;
+            MeterTotal += dealt;
+            while (Time.time - meterBucketAt >= 1f)
+            {
+                meterBucketAt += 1f;
+                meterBucket = (meterBucket + 1) % MeterSeconds;
+                meterBuckets[meterBucket] = 0f;
+            }
+            meterBuckets[meterBucket] += dealt;
+            float sum = 0f;
+            foreach (float b in meterBuckets) sum += b;
+            MeterDps = sum / MeterSeconds;
+            MeterPeak = Mathf.Max(MeterPeak, MeterDps);
         }
 
         void ToggleSlotView()
@@ -372,8 +527,9 @@ namespace KingLastPiece
             }
 
             // Kept topped up — except while testing items (low-health items like Martyr's Crown need the King hurt).
-            if (game.Player.Items.Count == 0 && game.Player.Health < game.Player.MaxHealth * 0.3f) game.Player.RefillForLab();
+            if (game.Player.Items.Count == 0 && game.Player.Health < game.Player.MaxHealth * 0.3f) game.Player.RestoreHealthAndFlasks();
 
+            if (Current == Area.Items) UpdateDamageMeter();
             if (Megatron != null && Megatron.IsDead) Megatron = null;
             for (int i = 0; i < dummies.Length; i++)
             {
@@ -403,6 +559,15 @@ namespace KingLastPiece
                     break;
                 case Area.Items:
                     if (kb.tKey.wasPressedThisFrame) ToggleItemPanel();
+                    if (ItemPanelOpen) break;
+                    for (int i = 0; i < SpawnKeys.Length; i++)
+                        if (kb[DigitKeys[i]].wasPressedThisFrame) SpawnPiece(SpawnKeys[i]);
+                    if (kb.xKey.wasPressedThisFrame) { ClearPieces(); Sfx.Play("UI_Confirm"); }
+                    if (kb.f5Key.wasPressedThisFrame) ApplyPreset(0);
+                    if (kb.f6Key.wasPressedThisFrame) ApplyPreset(1);
+                    if (kb.f7Key.wasPressedThisFrame) ApplyPreset(2);
+                    if (kb.f8Key.wasPressedThisFrame) CyclePresetMinute();
+                    if (kb.rKey.wasPressedThisFrame) { ResetDamageMeter(); Sfx.Play("UI_Confirm"); }
                     break;
                 case Area.Motion:
                     for (int i = 0; i < MotionTrials.Length; i++)

@@ -24,6 +24,7 @@ namespace KingLastPiece
         protected virtual float DeltaTime => Time.deltaTime;
 
         readonly List<Renderer> tintable = new List<Renderer>();
+        readonly List<Renderer> setupRenderers = new List<Renderer>();
         MaterialPropertyBlock mpb;
         Color glow = Color.black, flashColor, queuedColor;
         float flashTimer, queuedTimer;
@@ -36,8 +37,10 @@ namespace KingLastPiece
             IsDead = false;
             mpb ??= new MaterialPropertyBlock();
             tintable.Clear();
-            foreach (var r in GetComponentsInChildren<Renderer>())
+            GetComponentsInChildren(setupRenderers);
+            foreach (var r in setupRenderers)
                 if (!MaterialLib.HasEmission(r.sharedMaterial)) tintable.Add(r);
+            setupRenderers.Clear();
             applied = new Color(-1f, 0f, 0f);
         }
 

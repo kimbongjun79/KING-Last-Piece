@@ -6272,7 +6272,7 @@ ReflectionProbe:
   m_Mode: 2
   m_RefreshMode: 0
   m_TimeSlicingMode: 0
-  m_Resolution: 128
+  m_Resolution: 512
   m_UpdateFrequency: 0
   m_BoxSize: {x: 18, y: 8, z: 18}
   m_BoxOffset: {x: 0, y: 0, z: 0}

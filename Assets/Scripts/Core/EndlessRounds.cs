@@ -43,10 +43,15 @@ namespace KingLastPiece
             if (IsBossRound(round))
             {
                 int b = round / 10, count = (b - 1) / 3 + 1, tier = (b - 1) % 3;
+                if (Loc.En)
+                {
+                    string queen = tier == 0 ? "Black Queen" : $"Dark {new string('I', tier)} Queen";
+                    return count == 1 ? $"Round {round} — {queen}" : $"Round {round} — {queen} ×{count}";
+                }
                 string who = tier == 0 ? "흑색 여왕" : $"다크 {new string('I', tier)} 여왕";
                 return count == 1 ? $"{round} 라운드 — {who}" : $"{round} 라운드 — {who} {count}명";
             }
-            return $"{round} 라운드";
+            return Loc.En ? $"Round {round}" : $"{round} 라운드";
         }
 
         public static List<Spawn> Army(int round)

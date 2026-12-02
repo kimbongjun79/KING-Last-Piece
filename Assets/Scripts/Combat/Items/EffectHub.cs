@@ -9,7 +9,7 @@ namespace KingLastPiece
     {
         /// <summary>The King's own blows (light, heavy, throw, counters, E skills): base × attack power × (1 + damage).</summary>
         Direct,
-        /// <summary>A copy of a direct blow (sword wave, afterimage, double strike, extra crits): scales like Direct.</summary>
+        /// <summary>A copy of a direct blow (sword wave, afterimage, extra crits): scales like Direct.</summary>
         Copy,
         /// <summary>Independent damage an item makes (explosions, lightning, shockwaves): base × (1 + damage).</summary>
         Derived,
@@ -26,7 +26,7 @@ namespace KingLastPiece
         /// <summary>Damage before any stat (attack power, damage, crit, <see cref="multiplier"/>).</summary>
         public float baseDamage;
         public DamageKind kind;
-        /// <summary>Who dealt it: "light", "heavy", "gap", "throw", "swing", "counter", "overcrit", or an effect id.</summary>
+        /// <summary>Who dealt it: "light", "heavy", "gap", "throw", "swing", "counter", or an effect id (e.g. "orbit_bullets").</summary>
         public string sourceId;
         /// <summary>Where the blow lands (the target's position) and the direction it travels.</summary>
         public Vector3 position, direction;
@@ -66,8 +66,8 @@ namespace KingLastPiece
         public bool landed, killed;
 
         internal bool? presetCrit;
-        /// <summary>An extra crit with final damage (PlayerController.DealExtraCrit): skips stats, effects and the roll.</summary>
-        internal bool fixedCrit;
+        /// <summary>Fixed damage (PlayerController.DealFixed): final as given, never a crit.</summary>
+        internal bool fixedDamage;
 
         internal void Reset()
         {
@@ -78,7 +78,7 @@ namespace KingLastPiece
             isCrit = false; extraCrits = 0; critMultiplier = 1f; critChance = 0f;
             stagger = 0f; breaker = false; quiet = false;
             finalDamage = 0f; landed = killed = false;
-            presetCrit = null; fixedCrit = false;
+            presetCrit = null; fixedDamage = false;
         }
     }
 

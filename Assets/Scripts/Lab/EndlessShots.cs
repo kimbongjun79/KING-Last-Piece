@@ -40,11 +40,11 @@ namespace KingLastPiece
             File.WriteAllText(Path.Combine(dir, "endless_stats.tsv"), stats.ToString());
             Application.Quit();
             yield break;
+#pragma warning disable CS0162   // the full-run and old round-mode captures, kept for reference
             yield return MusouRun();
             File.WriteAllText(Path.Combine(dir, "endless_stats.tsv"), stats.ToString());
             Application.Quit();
             yield break;
-#pragma warning disable CS0162   // the old round-mode captures, kept for reference
             LogArmies();
             yield return ClassroomShots();
             yield return EliteTiers();
@@ -60,6 +60,7 @@ namespace KingLastPiece
             File.WriteAllText(Path.Combine(dir, "endless_stats.tsv"), stats.ToString());
             Application.Quit();
         }
+#pragma warning restore CS0162
 
         /// <summary>
         /// 무쌍 check: jumps the clock to a series of times and plays ~20 s at each, taking pieces off now and then (and

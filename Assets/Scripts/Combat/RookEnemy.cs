@@ -21,7 +21,7 @@ namespace KingLastPiece
 
         protected override void Configure()
         {
-            DisplayName = "흑색 룩";
+            SetDisplayName("흑색 룩", "Black Rook");
             SetHealth(Balance.D.rook.health);
             SetRadius(0.55f);
             moveSpeed = 2.8f;
@@ -62,9 +62,10 @@ namespace KingLastPiece
             {
                 if (CanAttackNow)
                 {
+                    if (JointStrike.TryLead(this)) return;
                     Vector3 dir = BoardSlots.LineDirection(MySquare, KingSquare);
                     cooldown = Random.Range(2f, 3f);
-                    if (dark)
+                    if (dark && ChainReady)
                     {
                         BeginChain(ChainLength, ChainRest);
                         ChainStep(dir, 0.75f);
@@ -85,6 +86,20 @@ namespace KingLastPiece
             kind = AtkKind.Dash, dir = dir, windup = windup, recover = recover,
             length = length, speed = 22f, damage = 22f, poise = 50f, radius = 0.9f
         });
+
+        // Joint strike: one ram from its line (a Dark rook's chain left out), not when the King crowds it (that's the slam).
+        const float RamWindup = 0.75f, RamSpeed = 22f;
+        protected override bool JointFree => !ChainResting;
+        protected override bool JointInPlace => ReadyAtAttackSlot && BoardSlots.Chebyshev(MySquare, KingSquare) > (EliteTier >= 1 ? 2 : 1);
+        internal override float JointWindup => RamWindup * WindupScale;
+        internal override float JointTravel => DashTravel(BoardSlots.LineDirection(MySquare, KingSquare), RamSpeed);
+        internal override void StartJoint(float windup, System.Collections.Generic.HashSet<Vector2Int> taken)
+        {
+            EndChain();
+            Ram(BoardSlots.LineDirection(MySquare, KingSquare), FullLine, windup / WindupScale, 1.1f);
+            AddDashSquares(taken);
+            cooldown = Random.Range(2f, 3f);
+        }
 
         /// <summary>One step of a Dark chain: a ram along <paramref name="dir"/>; the last step may be the feint instead.</summary>
         void ChainStep(Vector3 dir, float windup)

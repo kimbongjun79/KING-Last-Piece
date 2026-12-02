@@ -439,6 +439,8 @@ namespace KingLastPiece
                 if (data != null) data.renderPostProcessing = true;
             }
             Look();
+            // Photoreal grade, AA and shadow quality over the hall's look (play mode; normal mode and the training ground).
+            if (Application.isPlaying) RealismLook.Use(gameObject, RealismLook.Hall);
         }
 
         /// <summary>Reuse one light per tower; the short reach catches nearby edges, not the center 15 units away.</summary>

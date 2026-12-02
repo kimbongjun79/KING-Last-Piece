@@ -17,6 +17,8 @@ Shader "KingLastPiece/RushPreview"
         _Full ("Fully charged", Range(0, 1)) = 0
         _Fade ("Fade", Range(0, 1)) = 1
         _Phase ("Animation phase (s)", Float) = 0
+        _Endless ("Power wave preview", Float) = 0
+        _TargetMode ("Landing reticle", Float) = 0
     }
     SubShader
     {
@@ -37,6 +39,7 @@ Shader "KingLastPiece/RushPreview"
             CBUFFER_START(UnityPerMaterial)
                 float4 _Ivory, _Onyx;
                 float _Dist, _MaxDist, _HalfWidth, _CutRange, _CutHalf, _Arm, _Level, _Full, _Fade, _Phase;
+                float _Endless, _TargetMode;
             CBUFFER_END
 
             struct Attributes { float4 positionOS : POSITION; float2 uv : TEXCOORD0; };
@@ -81,6 +84,29 @@ Shader "KingLastPiece/RushPreview"
             half4 frag(Varyings i) : SV_Target
             {
                 float2 p = i.p;
+                if (_TargetMode > 0.5)
+                {
+                    float radius = max(_CutRange, 0.01);
+                    float r = length(p);
+                    float angle = atan2(p.x, p.y) / 6.2831853 + 0.5;
+                    float phase = _Phase * lerp(0.05, 0.13, _Level);
+                    float edgePulse = 0.78 + 0.22 * sin(_Phase * 8.0);
+                    float boundary = Stroke(r - radius, 0.035) * edgePulse;
+                    float segments = step(0.22, frac(angle * 8.0 + phase));
+                    float ring = Stroke(r - radius * 0.91, 0.045) * segments;
+                    float counterRing = Stroke(r - radius * 0.77, 0.025) * step(0.45, frac(angle * 12.0 - phase));
+                    float ticks = Stroke(frac(angle * 48.0 + 0.5) - 0.5, 0.055)
+                        * step(radius * 0.94, r) * step(r, radius);
+                    float fillRing = Stroke(r - radius * 0.84, 0.065) * step(angle, _Level);
+                    float crosshair = max(Stroke(p.x, 0.025), Stroke(p.y, 0.025))
+                        * step(r, radius * 0.22) * step(radius * 0.07, r);
+                    float reticle = Stroke(r - radius * 0.12, 0.025);
+                    float lines = saturate(max(max(boundary, ticks), max(max(ring, counterRing), max(fillRing, max(crosshair, reticle)))));
+                    float glow = exp(-abs(r - radius) * 18.0) * 0.22 * edgePulse;
+                    float3 tint = lerp(float3(1.6, 0.78, 0.18), float3(1.4, 0.08, 0.035), _Full);
+                    float alpha = max(lines * 0.92, glow);
+                    return half4(tint * (0.8 + lines * 0.6), alpha);
+                }
                 float armed = step(0.999, _Arm);
                 float pulse = lerp(1.0, 0.8 + 0.2 * sin(_Phase * 16.0), _Full);
 
@@ -106,7 +132,11 @@ Shader "KingLastPiece/RushPreview"
                 // The X cut: fan fill fading outward, two crossing diagonals in it, the reach arc doubled.
                 float r = length(q);
                 float inPie = Inside(pie);
-                float fanFill = inPie * armed * (0.12 + 0.3 * smoothstep(_CutRange * 0.35, _CutRange, r));
+                float wavePhase = frac(r / max(_CutRange, 0.01) * 3.0 - _Phase * lerp(0.65, 2.8, _Level));
+                float wave = smoothstep(0.0, 0.06, wavePhase) * (1.0 - smoothstep(0.12, 0.28, wavePhase));
+                float fanFill = inPie * lerp(armed, lerp(0.3, 1.0, armed), _Endless) *
+                    lerp(0.12 + 0.3 * smoothstep(_CutRange * 0.35, _CutRange, r),
+                    wave * lerp(0.2, 0.75, _Level), _Endless);
                 float2 xc = q - float2(0.0, _CutRange * 0.45);
                 float xr = _CutRange * 0.32;
                 float diag = min(abs(xc.x - xc.y), abs(xc.x + xc.y)) * 0.7071;
@@ -129,10 +159,13 @@ Shader "KingLastPiece/RushPreview"
                 float glow = lerp(0.55, 1.0, armed) * (1.0 + 0.8 * _Level) * pulse;
                 float lit = saturate(max(max(outline, ring), max(max(chevron, xmark * 0.8), max(arc2 * 0.55, ghost))));
                 float fill = saturate(laneFill + fanFill);
-
-                float3 col = lerp(_Onyx.rgb, _Ivory.rgb * 0.55, fill);
-                col = lerp(col, _Ivory.rgb * glow, lit);
-                float a = max(inShape * (0.22 + 0.45 * fill), lit * lerp(0.6, 0.95, armed));
+                float3 powerTint = _Full > 0.5 ? float3(0.72, 0.018, 0.052) :
+                    (_Level >= 0.5 ? float3(1.5, 0.12, 0.06) : float3(1.5, 0.54, 0.09));
+                float3 strokeColor = lerp(_Ivory.rgb, powerTint, _Endless);
+                float3 col = lerp(_Onyx.rgb, strokeColor * 0.55, fill);
+                col = lerp(col, strokeColor * glow, lit);
+                float a = max(inShape * lerp(0.22 + 0.45 * fill, 0.035 + 0.6 * fill, _Endless),
+                    lit * lerp(0.6, 0.95, armed));
                 return half4(col, saturate(a * _Fade));
             }
             ENDHLSL

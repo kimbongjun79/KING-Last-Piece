@@ -311,7 +311,6 @@ namespace KingLastPiece.EditorTools
             s.lightmapper = LightingSettings.Lightmapper.ProgressiveGPU;
             s.bakedGI = true;
             s.realtimeGI = false;
-            s.autoGenerate = false;
             s.lightmapResolution = RoomTexelsPerUnit;
             s.lightmapMaxSize = 2048;   // the 360 m floor at 4 texels/unit needs ~1460 texels: 1024 would shrink it
             s.directSampleCount = 64;

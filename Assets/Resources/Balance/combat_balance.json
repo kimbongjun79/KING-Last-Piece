@@ -97,7 +97,7 @@
   "queen":    { "health": 1400, "posture": 120, "scale": 1.15 },
 
   "queenPatterns": {
-    "_note": "퀸 패턴(일반·다크 공용, 다크는 등급 피해·속도 배율이 추가로 곱해지고 dark* 키로 강화). 4연 돌진(dash*): 킹을 dashOvershoot m 지나 멈추는 돌진을 dashCount회, 매번 킹 쪽 8방향으로 다시 겨눔. 칸 비(rain*): rainWaves파, 킹 주변 rainRadius칸 안의 rainShare 비율(킹 칸 강제 아님). 체크메이트: 킹 칸 8방향 줄. 체크 2단(check*): 퀸 8방향 줄 끝까지 -> 이어서 나머지 칸 전체. 숙청(purge*): 판 밖으로 나가 무작위 purgeSafeSquares칸만 빼고 전체. 줄 쓸기(sweep*): 판 밖으로 나가 직선 줄을 한 줄씩, 이어서 대각선을 한 줄씩. 숙청·줄 쓸기 뒤 킹에게 도약(returnLeap*). 숙청·줄 쓸기는 체력 lateHealth 이하에서만, lateCooldown초마다 번갈아 나옴. 다크: 체크 3단(darkCheckThird*: 나머지 칸 다음 퀸 8방향 줄 한 번 더, darkCheckFeintChance 확률로 낚시=보라빛 예고 + 킹 가로·세로줄 환영 돌진), 추격 돌진 darkDashCount회 + 멈춘 자리 내려찍기(darkDashSlam*, 주변 darkDashSlamRing칸), 비 darkRainWaves파(마지막 파는 킹 칸 포함), 2단 숙청(이웃한 안전칸 2개 -> darkPurgeShiftWindup초 뒤 그중 하나도 터짐), 교차 줄 쓸기(가로·세로 한 줄씩 동시에), 포크(darkFork*: 킹 칸 십자 도약 -> 킹 쪽 대각선 두 줄 환영 돌진). 피해는 기본값(배율 전), windup은 예고 시간(초).",
+    "_note": "퀸 패턴(일반·다크 공용, 다크는 등급 피해·속도 배율이 추가로 곱해지고 dark* 키로 강화). 4연 돌진(dash*): 킹을 dashOvershoot m 지나 멈추는 돌진을 dashCount회, 매번 킹 쪽 8방향으로 다시 겨눔. 칸 비(rain*): rainWaves파, 킹 주변 rainRadius칸 안의 rainShare 비율(킹 칸 강제 아님). 체크메이트: 킹 칸 8방향 줄. 체크 2단(check*): 퀸 8방향 줄 끝까지 -> 이어서 나머지 칸 전체. 숙청(purge*): 판 밖으로 나가 무작위 purgeSafeSquares칸만 빼고 전체. 줄 쓸기(sweep*): 판 밖으로 나가 직선 줄을 한 줄씩, 이어서 대각선을 한 줄씩. 숙청·줄 쓸기 뒤 킹에게 도약(returnLeap*). 숙청·줄 쓸기는 체력 lateHealth 이하에서만, lateCooldown초마다 번갈아 나옴. 다크: 체크 3단(darkCheckThird*: 나머지 칸 다음 퀸 8방향 줄 한 번 더), 추격 돌진 darkDashCount회 + 멈춘 자리 내려찍기(darkDashSlam*, 주변 darkDashSlamRing칸), 비 darkRainWaves파(마지막 파는 킹 칸 포함), 2단 숙청(이웃한 안전칸 2개 -> darkPurgeShiftWindup초 뒤 그중 하나도 터짐), 교차 줄 쓸기(가로·세로 한 줄씩 동시에), 포크(darkFork*: 킹 칸 십자 도약 -> 킹 쪽 대각선 두 줄 환영 돌진). 피해는 기본값(배율 전), windup은 예고 시간(초).",
     "dashCount": 4,
     "dashDamage": 18,
     "dashWindup": 0.7,
@@ -129,7 +129,6 @@
     "lateCooldown": 18,
     "darkCheckThirdWindup": 0.8,
     "darkCheckThirdDamage": 20,
-    "darkCheckFeintChance": 0.3,
     "darkDashCount": 5,
     "darkDashSlamRing": 1,
     "darkDashSlamWindup": 0.6,

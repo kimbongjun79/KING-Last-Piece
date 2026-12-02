@@ -6,12 +6,12 @@ using UnityEngine.Rendering.Universal;
 namespace KingLastPiece
 {
     /// <summary>
-    /// 더 킹덤 (E skill, design doc §9): time stops for 1.5 s (+0.3 s for every 100% of attack speed beyond 100%) — the
-    /// world almost frozen (time scale ≈ 0) while the King moves on his own clock. Every blow dealt to a piece during the
-    /// stop is counted; at the release each piece takes that much once more (the stopped damage lands ×2) and every piece
-    /// on screen takes 150; the damage numbers held back during the stop burst out together with them. With 킹데비스탄
-    /// the afterimages are doubled meanwhile. Look and sound: the world turns monochrome, a clock ticks, and the release
-    /// breaks the screen like glass as the colour comes back.
+    /// 더 킹덤 (E skill, v0.4; cooldown 90 s): time stops for 5 s — the world almost frozen (time scale ≈ 0) while the King
+    /// moves on his own clock. Every blow dealt to a piece during the stop is counted and its damage number held back; at
+    /// the release each struck piece shows its whole stopped damage as one big number, takes that much once more (the
+    /// stopped damage lands ×2) and bursts in a red energy explosion, and every piece on screen takes 400. 오버 드라이브's
+    /// afterimages are doubled meanwhile. Look and sound: the world turns monochrome, a clock ticks, and the release breaks
+    /// the screen like glass as the colour comes back.
     /// </summary>
     public sealed class TheKingdomSkill : ESkillEffect
     {
@@ -24,47 +24,58 @@ namespace KingLastPiece
             Active = false;
         }
 
-        const float BaseDuration = 1.5f, PerAttackSpeed = 0.3f, FreezeScale = 0.02f;
-        const float ReleaseDamage = 150f, BurstStagger = 20f, ReleaseStagger = 20f, TickSoundEvery = 0.5f;
+        const float StopSeconds = 5f, FreezeScale = 0.02f;
+        const float ReleaseDamage = 400f, BurstStagger = 20f, ReleaseStagger = 20f, TickSoundEvery = 0.5f;
+        // The release's red energy explosion on each struck piece (its shock sphere is 7 m wide at scale 1).
+        const float BurstFxScale = 0.35f, BossBurstFxScale = 0.6f, BurstFxRadius = 1.2f;
+        const int BurstFxCap = 16;
+        static readonly Color TotalColor = new Color(1f, 0.84f, 0.3f);
 
         /// <summary>Time is stopped by the King right now (the HUD skips its slow-motion tint; effects may read it).</summary>
         public static bool Active { get; private set; }
         /// <summary>Seconds of the stop left (real time).</summary>
         public static float Remaining { get; private set; }
 
-        public override float Cooldown => 25f;
+        public override float Cooldown => 90f;
 
-        float duration, tickSoundTimer;
+        /// <summary>What the stop dealt to one piece, and where it was last struck (it may be gone by the release).</summary>
+        struct Struck
+        {
+            public float damage;
+            public Vector3 at;
+        }
+
+        float duration, tickSoundTimer, popupsSince;
         bool holdsPopups;   // this stop holds the HUD's damage numbers back (not already held by another effect)
-        readonly Dictionary<EnemyBase, float> stored = new Dictionary<EnemyBase, float>();
+        readonly Dictionary<EnemyBase, Struck> stored = new Dictionary<EnemyBase, Struck>();
+        static readonly List<(EnemyBase e, Struck s)> bursts = new List<(EnemyBase, Struck)>();
+        static readonly System.Comparison<(EnemyBase e, Struck s)> SmallestFirst = (a, b) => a.s.damage.CompareTo(b.s.damage);
         static readonly List<EnemyBase> scratch = new List<EnemyBase>();
-        const string GaugeLabel = "더 킹덤";
+        static string GaugeLabel => Loc.T("더 킹덤", "The Kingdom");
 
         GameManager Game => GameManager.Instance;
-
-        /// <summary>Length of the stop for the King's current attack speed.</summary>
-        float StopDuration => BaseDuration + PerAttackSpeed * Mathf.Max(0f, P.EffectiveStats.attackSpeed - 1f);
 
         public override void OnPressed()
         {
             if (Active || !P.CanStartAction || !Ready) return;
             StartCooldown();
-            duration = Remaining = StopDuration;
+            duration = Remaining = StopSeconds;
             tickSoundTimer = 0f;
             stored.Clear();
             Active = true;
             Game.SlowMo(FreezeScale, duration);
-            AfterimageEffect.BonusMult = 2;
+            LightspeedCrown.GhostBonusMult = 2;
             Hud.SuppressSlowMoTint = true;
-            // The numbers dealt while time stands still stay hidden, then burst out together at the release.
+            // The numbers dealt while time stands still stay hidden; the release shows one total per struck piece.
             holdsPopups = !Hud.HoldPopups;
             Hud.HoldPopups = true;
+            popupsSince = Time.unscaledTime;
             KingdomScreenFx.Begin();
 
-            Game.ShowBanner("더 킹덤!");
+            Game.ShowBanner(Loc.T("더 킹덤!", "The Kingdom!"));
             Sfx.Play("SKL_Kingdom_Start");
             P.Flash(new Color(1.6f, 1.5f, 1.2f), 0.3f);
-            Effects.Wave(P.FlatPos, GameManager.BoardHalf * 1.5f, Color.white, 0.6f, 3);
+            ItemVfx.Wave(P.FlatPos, GameManager.BoardHalf * 1.5f, Color.white, 0.6f, 3);
             Game.Rig.Kick(0.4f);
         }
 
@@ -87,16 +98,21 @@ namespace KingLastPiece
         public override void OnHit(HitContext h)
         {
             if (!Active || h.sourceId == EffectId || h.target == null) return;
-            stored.TryGetValue(h.target, out float sum);
-            stored[h.target] = sum + h.finalDamage;
+            stored.TryGetValue(h.target, out var s);
+            s.damage += h.finalDamage;
+            s.at = h.target.transform.position;
+            stored[h.target] = s;
         }
 
-        /// <summary>Time moves again: the stored damage lands once more, then every piece on screen takes the release blow.</summary>
+        /// <summary>
+        /// Time moves again: each struck piece's held numbers become one big total, the stored damage lands once more with a
+        /// red energy explosion, then every piece on screen takes the release blow.
+        /// </summary>
         void Release()
         {
             Active = false;
             Remaining = 0f;
-            AfterimageEffect.BonusMult = 1;
+            LightspeedCrown.GhostBonusMult = 1;
             Hud.SuppressSlowMoTint = false;
             if (Game.SlowMoActive) Game.EndSlowMo();
             KingdomScreenFx.Shatter();
@@ -104,23 +120,39 @@ namespace KingLastPiece
             Game.HitStop(0.08f);
             Game.Rig.Shake(0.6f);
             Game.Rig.Kick(0.5f);
+            // The single numbers of the stop are replaced by the totals below.
+            Game.Popups.RemoveAll(p => p.time >= popupsSince);
             if (P.IsDead) { stored.Clear(); ReleasePopups(); return; }
+
+            // Smallest first: when there are more struck pieces than labels or explosions, the biggest totals stay.
+            bursts.Clear();
+            foreach (var kv in stored)
+                if (kv.Value.damage > 0f) bursts.Add((kv.Key, kv.Value));
+            stored.Clear();
+            bursts.Sort(SmallestFirst);
 
             // Stored damage was already multiplied by every stat: as Derived damage only (1 + damage) is applied again,
             // so it is divided out here; no second crit.
             float derived = 1f + P.EffectiveStats.damage;
+            float fxScale = ItemExplosions.FxScale(P);
             Vector3 king = P.FlatPos;
-            foreach (var kv in stored)
+            foreach (var (e, s) in bursts)
             {
-                var e = kv.Key;
-                if (e == null || e.IsDead || kv.Value <= 0f) continue;
+                bool alive = e != null && !e.IsDead;
+                bool boss = e != null && e.IsBoss;
+                Vector3 at = alive ? e.transform.position : s.at;
+                Hud.ShowCount(at + Vector3.up * (boss ? 1.7f : 0.7f), Mathf.RoundToInt(s.damage).ToString(), TotalColor,
+                    Mathf.Lerp(1.4f, 2.4f, Mathf.Clamp01(Mathf.Log10(Mathf.Max(1f, s.damage) / 100f) / 2f)));
+                ItemFx.Play("Red energy explosion", at + Vector3.up * 0.8f, null, (boss ? BossBurstFxScale : BurstFxScale) * fxScale,
+                    life: 0.9f, gap: 0f, cap: BurstFxCap);
+                ItemExplosions.ExtraFx(P, at, BurstFxRadius * fxScale);
+                if (!alive) continue;
                 Vector3 dir = e.FlatPos - king;
                 dir = dir.sqrMagnitude > 0.0001f ? dir.normalized : P.transform.forward;
-                if (P.DealDamage(e, kv.Value / Mathf.Max(0.01f, derived), DamageKind.Derived, EffectId, dir, false, BurstStagger) <= 0f) continue;
+                if (P.DealDamage(e, s.damage / Mathf.Max(0.01f, derived), DamageKind.Derived, EffectId, dir, false, BurstStagger) <= 0f) continue;
                 Vfx.Hit(e.Visual.position + Vector3.up, dir, true, e.Visual);
-                RangedFx.Burst(e.Visual.position + Vector3.up, 2.2f, Color.white, 0.25f);
             }
-            stored.Clear();
+            bursts.Clear();
 
             var cam = Game.Rig != null ? Game.Rig.Cam : Camera.main;
             scratch.Clear();
@@ -131,9 +163,9 @@ namespace KingLastPiece
                 Vector3 dir = e.FlatPos - king;
                 dir = dir.sqrMagnitude > 0.0001f ? dir.normalized : P.transform.forward;
                 if (P.DealDamage(e, ReleaseDamage, DamageKind.Direct, EffectId, dir, true, ReleaseStagger) <= 0f) continue;
-                Effects.Sparks(e.transform.position + Vector3.up, Color.white, 8, 6f);
             }
-            Effects.Shockwave(king, GameManager.BoardHalf, Color.white, 0.5f);
+            if (ItemVfx.Enabled) ItemVfx.Blast(king, GameManager.BoardHalf, Color.white, 0.5f);
+            else Effects.Shockwave(king, GameManager.BoardHalf, Color.white, 0.5f);
             BoardFx.Ripple(king, GameManager.BoardHalf * 2f, 0.6f);
             ReleasePopups();
         }
@@ -164,7 +196,7 @@ namespace KingLastPiece
             if (!Active) return;
             Active = false;
             Remaining = 0f;
-            AfterimageEffect.BonusMult = 1;
+            LightspeedCrown.GhostBonusMult = 1;
             Hud.SuppressSlowMoTint = false;
             stored.Clear();
             ReleasePopups();

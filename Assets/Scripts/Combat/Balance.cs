@@ -126,9 +126,8 @@ namespace KingLastPiece
         /// <summary>Health share at or below which the board-wide patterns join in, and their cooldown.</summary>
         public float lateHealth = 0.5f, lateCooldown = 18f;
 
-        /// <summary>Dark: three-step check — her eight lines again after the rest of the board; that step may be a feint
-        /// (violet warning, phantoms charge along the King's rank and file instead).</summary>
-        public float darkCheckThirdWindup = 0.8f, darkCheckThirdDamage = 20f, darkCheckFeintChance = 0.3f;
+        /// <summary>Dark: three-step check — her eight lines again after the rest of the board.</summary>
+        public float darkCheckThirdWindup = 0.8f, darkCheckThirdDamage = 20f;
         /// <summary>Dark: chasing charges, then a slam where the last one stopped (a block of
         /// <see cref="darkDashSlamRing"/> squares around her).</summary>
         public int darkDashCount = 5, darkDashSlamRing = 1;

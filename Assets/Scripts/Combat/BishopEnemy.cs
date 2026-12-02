@@ -10,8 +10,8 @@ namespace KingLastPiece
     /// diagonal his way. The second may be a feint (30%): the very same charge warning, faintly violet, while phantoms
     /// from the squares beside it charge the diagonals either side of its own and it stays put — the King is safe where
     /// he is. The chain runs all its charges, landed or dodged (perfectly too); after it the bishop stands still for 2 seconds. And
-    /// (at most every 25 s) it charges up on its square for 3.2 seconds and strikes every square of its colour — one
-    /// straight step onto the other colour clears it.
+    /// (outside Endless, only once it is the last piece on the board, at most every 25 s) it charges up on its square for
+    /// 3.2 seconds and strikes every square of its colour — one straight step onto the other colour clears it.
     /// </summary>
     public class BishopEnemy : EnemyBase
     {
@@ -25,7 +25,7 @@ namespace KingLastPiece
 
         protected override void Configure()
         {
-            DisplayName = "흑색 비숍";
+            SetDisplayName("흑색 비숍", "Black Bishop");
             SetHealth(Balance.D.bishop.health);
             SetRadius(0.45f);
             moveSpeed = 3.4f;
@@ -49,17 +49,20 @@ namespace KingLastPiece
             {
                 if (CanAttackNow)
                 {
+                    if (JointStrike.TryLead(this)) return;
                     cooldown = Random.Range(3.0f, 4.0f);
                     Vector3 dir = BoardSlots.LineDirection(MySquare, KingSquare);
                     bool dark = EliteTier >= 1;
-                    if (dark && Time.time >= colourReadyAt && Random.value < 0.25f)
+                    // The board-wide colour strike is a last stand: only with no other piece left on the board.
+                    if (dark && !Game.IsEndless && Game.EnemyCount(GameManager.EnemyCountKind.Alive) <= 1 &&
+                        Time.time >= colourReadyAt && Random.value < 0.25f)
                     {
                         colourReadyAt = Time.time + ColourCooldown;
                         EndChain();
                         ColourStrike();
                         return;
                     }
-                    if (dark)
+                    if (dark && ChainReady)
                     {
                         BeginChain(ChainLength, ChainRest);
                         ChainStep(dir, 0.9f);
@@ -96,6 +99,20 @@ namespace KingLastPiece
             kind = AtkKind.Dash, dir = dir, windup = windup, recover = recover,
             length = length, speed = 20f, damage = 16f, poise = 30f, radius = 0.75f
         };
+
+        // Joint strike: one charge down its diagonal (a Dark bishop's chain left out).
+        const float ChargeWindup = 0.9f, ChargeSpeed = 20f;
+        protected override bool JointFree => !ChainResting;
+        protected override bool JointInPlace => ReadyAtAttackSlot;
+        internal override float JointWindup => ChargeWindup * WindupScale;
+        internal override float JointTravel => DashTravel(BoardSlots.LineDirection(MySquare, KingSquare), ChargeSpeed);
+        internal override void StartJoint(float windup, System.Collections.Generic.HashSet<Vector2Int> taken)
+        {
+            EndChain();
+            Charge(BoardSlots.LineDirection(MySquare, KingSquare), FullLine, windup / WindupScale, 0.85f);
+            AddDashSquares(taken);
+            cooldown = Random.Range(3.0f, 4.0f);
+        }
 
         /// <summary>One step of a Dark chain: a charge along <paramref name="dir"/>; the last step may be the feint instead.</summary>
         void ChainStep(Vector3 dir, float windup)

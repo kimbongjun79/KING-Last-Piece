@@ -44,6 +44,7 @@ namespace KingLastPiece
         EnemyBase owner;
         Vector3 start, dir;
         float length, windup, speed, damage, poise, radius, time, nextImage, nextDust, nextSpark;
+        float reveal = Reveal;
         bool hit, charging, revealed, launched;
         Material mat, imageMat, airMat, gashMat;
         readonly List<MeshPart> meshes = new List<MeshPart>();
@@ -52,6 +53,26 @@ namespace KingLastPiece
         MaterialPropertyBlock block;
         /// <summary>A dark crimson gash torn along the board behind the charge.</summary>
         Transform gash;
+        static readonly List<Renderer> spawnRenderers = new List<Renderer>();
+        static readonly List<MeshFilter> spawnMeshes = new List<MeshFilter>();
+        static readonly List<Material> spawnMaterials = new List<Material>();
+        static readonly Stack<Material> bodyMaterials = new Stack<Material>();
+        static readonly Stack<Material> gashMaterials = new Stack<Material>();
+
+        static Material RentMaterial(Stack<Material> pool, Material source)
+        {
+            Material result = null;
+            while (pool.Count > 0 && result == null) result = pool.Pop();
+            if (result == null) return new Material(source);
+            result.shader = source.shader;
+            result.CopyPropertiesFromMaterial(source);
+            result.shaderKeywords = source.shaderKeywords;
+            result.renderQueue = source.renderQueue;
+            result.enableInstancing = source.enableInstancing;
+            result.doubleSidedGI = source.doubleSidedGI;
+            result.globalIlluminationFlags = source.globalIlluminationFlags;
+            return result;
+        }
 
         public static PhantomCharge Spawn(EnemyBase owner, Transform model, Vector3 start, Vector3 dir, float length,
             float windup, float speed, float damage, float poise, float radius)
@@ -64,7 +85,8 @@ namespace KingLastPiece
             // Only the piece itself: none of what it wears (the Dark aura, trails) nor the break's layers over its body.
             foreach (var ps in go.GetComponentsInChildren<ParticleSystem>(true)) if (ps != null) DestroyImmediate(ps.gameObject);
             foreach (var tr in go.GetComponentsInChildren<TrailRenderer>(true)) if (tr != null) DestroyImmediate(tr.gameObject);
-            foreach (var r in go.GetComponentsInChildren<Renderer>(true))
+            go.GetComponentsInChildren(true, spawnRenderers);
+            foreach (var r in spawnRenderers)
                 if (r != null && PieceDamageFx.IsOverlay(r.transform)) DestroyImmediate(r.gameObject);
             foreach (var c in go.GetComponentsInChildren<Collider>()) Destroy(c);
 
@@ -74,17 +96,19 @@ namespace KingLastPiece
             p.dir = new Vector3(dir.x, 0f, dir.z).normalized;
             p.length = length;
             p.windup = Mathf.Max(0.05f, windup);
+            p.reveal = Reveal * MusouEnemyTuning.WarningMultiplier(owner);
             p.speed = Mathf.Max(1f, speed);
             p.damage = damage;
             p.poise = poise;
             p.radius = radius;
-            p.mat = new Material(MaterialLib.Transparent(Body, Glow));
-            p.imageMat = new Material(MaterialLib.Transparent(Body, Glow * 0.6f));
-            foreach (var r in go.GetComponentsInChildren<Renderer>())
+            p.mat = RentMaterial(bodyMaterials, MaterialLib.Transparent(Body, Glow));
+            p.imageMat = MaterialLib.Transparent(Body, Glow * 0.6f);
+            go.GetComponentsInChildren(spawnRenderers);
+            foreach (var r in spawnRenderers)
             {
-                var mats = new Material[r.sharedMaterials.Length];
-                for (int i = 0; i < mats.Length; i++) mats[i] = p.mat;
-                r.sharedMaterials = mats;
+                r.GetSharedMaterials(spawnMaterials);
+                for (int i = 0; i < spawnMaterials.Count; i++) spawnMaterials[i] = p.mat;
+                r.SetSharedMaterials(spawnMaterials);
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 r.SetPropertyBlock(null);
             }
@@ -95,22 +119,27 @@ namespace KingLastPiece
             var toRoot = go.transform.worldToLocalMatrix;
             Bounds bounds = default;
             bool any = false;
-            foreach (var mf in go.GetComponentsInChildren<MeshFilter>())
+            go.GetComponentsInChildren(spawnMeshes);
+            foreach (var mf in spawnMeshes)
             {
                 if (mf.sharedMesh == null) continue;
                 p.meshes.Add(new MeshPart { mesh = mf.sharedMesh, local = toRoot * mf.transform.localToWorldMatrix, subMeshes = mf.sharedMesh.subMeshCount });
-                var rb = mf.GetComponent<Renderer>() != null ? mf.GetComponent<Renderer>().bounds : default;
+                var meshRenderer = mf.GetComponent<Renderer>();
+                var rb = meshRenderer != null ? meshRenderer.bounds : default;
                 if (!any) { bounds = rb; any = true; } else bounds.Encapsulate(rb);
             }
             float height = any ? Mathf.Max(0.5f, bounds.max.y) : 1.5f;
             float width = any ? Mathf.Max(0.3f, Mathf.Max(bounds.extents.x, bounds.extents.z)) : 0.5f;
 
             // Air cut by the charge: thin streaks off both sides and over the top.
-            p.airMat = new Material(MaterialLib.Transparent(Air));
+            p.airMat = MaterialLib.Transparent(Air);
             p.AddStreak(new Vector3(-width, height * 0.45f, 0f));
             p.AddStreak(new Vector3(width, height * 0.45f, 0f));
             p.AddStreak(new Vector3(0f, height * 0.95f, 0f));
             p.SetAlpha(0f);
+            spawnRenderers.Clear();
+            spawnMeshes.Clear();
+            spawnMaterials.Clear();
             return p;
         }
 
@@ -151,8 +180,8 @@ namespace KingLastPiece
             if (time < windup)
             {
                 float left = windup - time;
-                SetAlpha(1f - left / Reveal);
-                if (left <= Reveal)
+                SetAlpha(1f - left / reveal);
+                if (left <= reveal)
                 {
                     // Revealed: a dark ring at its foot and a growl, then it glows crimson, glinting just before it strikes.
                     if (!revealed)
@@ -161,7 +190,7 @@ namespace KingLastPiece
                         Effects.Wave(start, 1.3f, Danger * 0.5f);
                         Sfx.Play("EN_Windup", start);
                     }
-                    float k = 1f - left / Reveal;
+                    float k = 1f - left / reveal;
                     SetGlow(left < 0.07f ? Danger * 3f : Color.Lerp(Glow, Danger * 1.6f, k));
                 }
                 return;
@@ -234,7 +263,7 @@ namespace KingLastPiece
 
         void MakeGash()
         {
-            gashMat = new Material(MaterialLib.Transparent(Gash, Danger * 0.35f));
+            gashMat = RentMaterial(gashMaterials, MaterialLib.Transparent(Gash, Danger * 0.35f));
             gash = PieceFactory.Part(PrimitiveType.Cube, null, start + Vector3.up * 0.03f, new Vector3(radius * 1.2f, 0.01f, 0.01f), gashMat,
                 Quaternion.LookRotation(dir).eulerAngles);
             gash.name = "Phantom Gash";
@@ -274,11 +303,9 @@ namespace KingLastPiece
 
         void OnDestroy()
         {
-            if (mat != null) Destroy(mat);
-            if (imageMat != null) Destroy(imageMat);
-            if (airMat != null) Destroy(airMat);
+            if (mat != null) bodyMaterials.Push(mat);
             if (gash != null) Destroy(gash.gameObject);
-            if (gashMat != null) Destroy(gashMat);
+            if (gashMat != null) gashMaterials.Push(gashMat);
         }
     }
 }

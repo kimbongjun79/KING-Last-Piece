@@ -111,6 +111,11 @@ namespace KingLastPiece
         public bool sweep;             // Arc only: hits land progressively from sweepFrom to sweepTo (degrees, + = right)
         public float sweepFrom, sweepTo;
         public bool slash;             // draw a ground crescent along the sweep (shows the real reach)
+        /// <summary>
+        /// When the attack range has grown, fill the reach between the King and the window's edge with low, ground-hugging
+        /// sweeps (<see cref="PlayerController"/> RangeFill) instead of leaving one oversized slash floating far out.
+        /// </summary>
+        public bool rangeFill;
         public bool launch;            // knock non-boss pieces airborne regardless of their stagger gauge (and armor)
         /// <summary>Iai: pieces the window passes through are only marked; they are struck when the attack's next window opens.</summary>
         public bool mark;
@@ -151,6 +156,9 @@ namespace KingLastPiece
         public float roll;         // about the facing axis: 180 turns a bottom-to-top sweep into top-to-bottom
         public bool gold, mirror;
         public float lifeScale;     // zero uses the prefab's authored particle lifetime
+        /// <summary>Visual cap on the attack-range growth (0 = grows with it): past it the slash stays near the King and
+        /// the window's <see cref="HitWindow.rangeFill"/> covers the rest of the reach.</summary>
+        public float maxReach;
         public string sfx;         // sound id played at this time (kind may be None for a sound-only cue)
     }
 
@@ -253,6 +261,8 @@ namespace KingLastPiece
     public class AttackStyle
     {
         public string name, koName, description;
+        /// <summary>The style's name in the chosen language (<see cref="koName"/> or the English <see cref="name"/>).</summary>
+        public string Title => Loc.T(koName, name);
         public AttackDef[] lights;
         public AttackDef heavy;
 
@@ -285,6 +295,8 @@ namespace KingLastPiece
     public sealed class BossCounterMotion
     {
         public string name, koName;
+        /// <summary>The motion's name in the chosen language (<see cref="koName"/> or the English <see cref="name"/>).</summary>
+        public string Title => Loc.T(koName, name);
         public float release, duration, slashRoll;
         public SlashFxKind slash;
         public PoseTrack pose;
@@ -297,6 +309,8 @@ namespace KingLastPiece
     public sealed class BossCloseCounterMotion
     {
         public string name, koName;
+        /// <summary>The motion's name in the chosen language (<see cref="koName"/> or the English <see cref="name"/>).</summary>
+        public string Title => Loc.T(koName, name);
         public BossClosePath path;
         public Ease moveEase;
         public float moveEnd, strike, duration, slashRoll, slashScale;
@@ -485,6 +499,10 @@ namespace KingLastPiece
         /// <summary>Pose the King coils into while charging the rush (the rush springs out of it).</summary>
         public static BodyPose RushCrouch => P(tilt: -16f, squash: -0.28f);
 
+        /// <summary>The rush's X stops growing past this attack range: grown further it floated far from the King as two
+        /// thin arcs in the air. The rest of the reach is filled on the ground (<see cref="HitWindow.rangeFill"/>). [제안 - 개발 기본값]</summary>
+        public const float RushXMaxReach = 1.3f;
+
         /// <summary>Distance the rush covers at <paramref name="charge"/> (0–1), from the balance sheet.</summary>
         public static float RushDistance(float charge) =>
             Mathf.Lerp(Balance.D.player.heavyDashMin, Balance.D.player.heavyDashMax, Mathf.Clamp01(charge));
@@ -528,14 +546,14 @@ namespace KingLastPiece
                         shake = Mathf.Lerp(0.45f, 0.8f, charge), kick = Mathf.Lerp(0.6f, 1f, charge),
                         impact = true, impactRadius = b.heavyRange * 0.8f, dust = true, launch = true,
                         sparkRing = Mathf.RoundToInt(Mathf.Lerp(40f, 80f, charge)), sfx = "ATK_Stomp_Slam",
-                        slash = true, sweepFrom = -b.heavyArc * 0.5f, sweepTo = b.heavyArc * 0.5f,
+                        slash = true, sweepFrom = -b.heavyArc * 0.5f, sweepTo = b.heavyArc * 0.5f, rangeFill = true,
                     },
                 },
                 // Both diagonal slashes (the X) start just before the cut lands, as the old leaping cut's did.
                 cues = new[]
                 {
-                    new FxCue { time = cut - 0.06f, kind = SlashFxKind.SlashBVertical, scale = slashScale, height = 1.5f, roll = 225f, gold = true, lifeScale = 1.1f, sfx = "ATK_Whip_1" },
-                    new FxCue { time = cut - 0.06f, kind = SlashFxKind.SlashBVertical, scale = slashScale, height = 1.5f, roll = 135f, gold = true, lifeScale = 1.1f, sfx = "ATK_Whip_2" },
+                    new FxCue { time = cut - 0.06f, kind = SlashFxKind.SlashBVertical, scale = slashScale, height = 1.5f, roll = 225f, gold = true, lifeScale = 1.1f, sfx = "ATK_Whip_1", maxReach = RushXMaxReach },
+                    new FxCue { time = cut - 0.06f, kind = SlashFxKind.SlashBVertical, scale = slashScale, height = 1.5f, roll = 135f, gold = true, lifeScale = 1.1f, sfx = "ATK_Whip_2", maxReach = RushXMaxReach },
                 },
                 // Bursts out at full speed and brakes into the cut; it moves only while the lane marks (nothing is skipped).
                 moves = new[] { new MoveSeg(launch, cut, distance, Ease.Out) },

@@ -14,11 +14,16 @@ namespace KingLastPiece
         static ParticleSystem emberSource;
         static bool searchedEmber;
 
-        /// <summary>Wraps an empowered piece in the same aura regardless of its combat tier.</summary>
-        public static GameObject Attach(Transform model, PieceType type)
+        /// <summary>
+        /// Wraps an empowered piece in the same aura regardless of its combat tier. <paramref name="reusable"/> (무쌍 pieces
+        /// whose models are reused): a released aura of the type is taken back instead of instantiating a new one, and this
+        /// one is kept for reuse when <see cref="Release"/>d.
+        /// </summary>
+        public static GameObject Attach(Transform model, PieceType type, bool reusable = false)
         {
             var lib = FxLibrary.Instance;
             if (lib == null || lib.eliteAura == null) return null;
+            if (reusable && Reuse(model, type, out var reused)) return reused;
             var prefab = lib.eliteAura;
             Mesh mesh = Silhouette(model, type);
             var fx = Object.Instantiate(prefab, model);
@@ -76,6 +81,8 @@ namespace KingLastPiece
                 foreach (var ps in lib.ghostFire.GetComponentsInChildren<ParticleSystem>(true))
                     if (ps.name == "Stamp_pfireball01") { emberSource = ps; break; }
             }
+            ParticleSystemRenderer emberRenderer = null;
+            Texture emberTexture = null;
             if (emberSource != null && lib.eliteAuraBlack != null && lib.eliteAuraBlack.Length > 0 && lib.eliteAuraBlack[0] != null)
             {
                 var source = emberSource;
@@ -99,29 +106,181 @@ namespace KingLastPiece
                 renderer.sharedMaterial = lib.eliteAuraBlack[0];
                 var block = new MaterialPropertyBlock();
                 block.SetTexture("_BaseMap", texture);
-                block.SetColor(BaseColorId, new Color(0.24f, 0.1f, 0.32f, 0.65f));
+                block.SetColor(BaseColorId, EmberColor);
                 renderer.SetPropertyBlock(block);
+                emberRenderer = renderer;
+                emberTexture = texture;
             }
             foreach (var a in fx.GetComponentsInChildren<AudioSource>()) a.enabled = false;
+            if (reusable) Keep(fx, type, emberRenderer, emberTexture);
             return fx;
+        }
+
+        static readonly Color EmberColor = new Color(0.24f, 0.1f, 0.32f, 0.65f);
+
+        // ---------------------------------------------------------------- reuse (무쌍)
+
+        /// <summary>A reusable aura: its systems (and which only emit through a parent), renderers and the ember's own block.</summary>
+        sealed class Kept
+        {
+            public GameObject go;
+            public PieceType type;
+            public ParticleSystem[] systems;
+            public bool[] subEmitter;
+            public ParticleSystemRenderer[] renderers;
+            public ParticleSystemRenderer ember;
+            public Texture emberTexture;
+        }
+
+        static readonly Dictionary<GameObject, Kept> kept = new Dictionary<GameObject, Kept>();
+        static readonly Stack<Kept>[] spare = new Stack<Kept>[(int)PieceType.Megatron + 1];
+        static Transform spareRoot;
+        static bool hadSpareRoot;
+        static MaterialPropertyBlock emberBlock;
+
+        /// <summary>The (inactive) holder of released auras in the current scene; a scene change took the old one and its auras.</summary>
+        static Transform SpareRoot()
+        {
+            if (spareRoot != null) return spareRoot;
+            if (hadSpareRoot)
+            {
+                kept.Clear();
+                foreach (var s in spare) s?.Clear();
+            }
+            var go = new GameObject("Dark Aura Pool");
+            go.SetActive(false);
+            spareRoot = go.transform;
+            hadSpareRoot = true;
+            return spareRoot;
+        }
+
+        static void Keep(GameObject fx, PieceType type, ParticleSystemRenderer ember, Texture emberTexture)
+        {
+            SpareRoot();
+            var systems = fx.GetComponentsInChildren<ParticleSystem>(true);
+            var subEmitter = new bool[systems.Length];
+            foreach (var ps in systems)
+            {
+                var subs = ps.subEmitters;
+                for (int i = 0; i < subs.subEmittersCount; i++)
+                {
+                    int k = System.Array.IndexOf(systems, subs.GetSubEmitterSystem(i));
+                    if (k >= 0) subEmitter[k] = true;
+                }
+            }
+            kept[fx] = new Kept
+            {
+                go = fx, type = type, systems = systems, subEmitter = subEmitter,
+                renderers = fx.GetComponentsInChildren<ParticleSystemRenderer>(true), ember = ember, emberTexture = emberTexture,
+            };
+        }
+
+        /// <summary>
+        /// The piece is done with its aura (captured, or taken off the board): one made reusable is cleared of its particles
+        /// and put away for the next Dark piece of its type; any other is destroyed as before.
+        /// </summary>
+        public static void Release(GameObject aura)
+        {
+            if (aura == null) return;
+            if (!kept.TryGetValue(aura, out var k))
+            {
+                Object.Destroy(aura);
+                return;
+            }
+            var holder = SpareRoot();
+            if (aura.transform.parent == holder) return;   // already put away
+            foreach (var ps in k.systems)
+                if (ps != null) ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+            aura.SetActive(false);
+            aura.transform.SetParent(holder, false);
+            (spare[(int)k.type] ??= new Stack<Kept>()).Push(k);
+        }
+
+        /// <summary>
+        /// A released aura of the type put back on <paramref name="model"/> as a fresh one is: placed like a new one, no fade
+        /// block on the smoke, the ember's own block, and its play-on-awake systems started by the activation (as when
+        /// instantiated) from cleared particles.
+        /// </summary>
+        static bool Reuse(Transform model, PieceType type, out GameObject fx)
+        {
+            fx = null;
+            var holder = SpareRoot();
+            var stack = spare[(int)type];
+            while (stack != null && stack.Count > 0)
+            {
+                var k = stack.Pop();
+                if (!Intact(k))
+                {
+                    kept.Remove(k.go);
+                    if (k.go != null) Object.Destroy(k.go);
+                    continue;
+                }
+                if (k.go.transform.parent != holder) continue;   // already back on a piece
+                var t = k.go.transform;
+                t.SetParent(model, false);
+                t.localPosition = Vector3.zero;
+                t.localRotation = Quaternion.identity;
+                t.localScale = Vector3.one;
+                foreach (var r in k.renderers)
+                    if (r != k.ember && r.HasPropertyBlock()) r.SetPropertyBlock(null);
+                if (k.ember != null)
+                {
+                    emberBlock ??= new MaterialPropertyBlock();
+                    emberBlock.Clear();
+                    emberBlock.SetTexture("_BaseMap", k.emberTexture);
+                    emberBlock.SetColor(BaseColorId, EmberColor);
+                    k.ember.SetPropertyBlock(emberBlock);
+                }
+                k.go.SetActive(true);
+                // Activation plays the play-on-awake systems; make sure of it (sub-emitters only ever play through their parents).
+                for (int i = 0; i < k.systems.Length; i++)
+                {
+                    var ps = k.systems[i];
+                    if (!k.subEmitter[i] && ps.main.playOnAwake && !ps.isPlaying) ps.Play(false);
+                }
+                fx = k.go;
+                return true;
+            }
+            return false;
+        }
+
+        static bool Intact(Kept k)
+        {
+            if (k.go == null) return false;
+            foreach (var ps in k.systems) if (ps == null) return false;
+            foreach (var r in k.renderers) if (r == null) return false;
+            return true;
         }
 
         static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         static MaterialPropertyBlock mpb;
+        static readonly List<ParticleSystemRenderer> fadeScratch = new List<ParticleSystemRenderer>();
 
         /// <summary>Fades the aura (0 = gone, 1 = full) without touching the shared materials.</summary>
         public static void SetOpacity(GameObject aura, float opacity)
         {
             if (aura == null) return;
             mpb ??= new MaterialPropertyBlock();
-            foreach (var r in aura.GetComponentsInChildren<ParticleSystemRenderer>())
+            // Runs every frame of a fade: a kept (무쌍) aura already knows its renderers and its ember, so neither the
+            // renderer array nor the renderer names are fetched again.
+            if (kept.TryGetValue(aura, out var k))
             {
-                r.GetPropertyBlock(mpb);
-                mpb.SetColor(BaseColorId, r.name == "Violet Ember"
-                    ? new Color(0.24f, 0.1f, 0.32f, 0.65f * opacity)
-                    : new Color(0.03f, 0.03f, 0.035f, opacity));
-                r.SetPropertyBlock(mpb);
+                foreach (var r in k.renderers)
+                    if (r != null && r.gameObject.activeInHierarchy) Fade(r, r == k.ember, opacity);
+                return;
             }
+            aura.GetComponentsInChildren(fadeScratch);
+            foreach (var r in fadeScratch) Fade(r, r.name == "Violet Ember", opacity);
+            fadeScratch.Clear();
+        }
+
+        static void Fade(ParticleSystemRenderer r, bool ember, float opacity)
+        {
+            r.GetPropertyBlock(mpb);
+            mpb.SetColor(BaseColorId, ember
+                ? new Color(0.24f, 0.1f, 0.32f, 0.65f * opacity)
+                : new Color(0.03f, 0.03f, 0.035f, opacity));
+            r.SetPropertyBlock(mpb);
         }
 
         static Material[] Swap(FxLibrary lib, Material[] mats) => Swap(mats, lib.eliteAuraSource, lib.eliteAuraBlack);

@@ -3,10 +3,9 @@ using UnityEngine;
 namespace KingLastPiece
 {
     /// <summary>
-    /// Ground preview of the charged heavy while it charges, drawn by the RushPreview shader on one flat quad: the lane
-    /// the dash sweeps (with chevrons running forward), the X cut's fan at its end with a ring where the King stops, and a
-    /// faint bar at the full-charge distance. Before the minimum charge the outline is dashed and the lane fills up from
-    /// the King; once it can fire it turns solid, brighter and faster with the charge, and pulses when full.
+    /// Ground preview drawn analytically on one flat quad: the true rush lane and end-cut fan, with charge-driven
+    /// orange/red/crimson wave bands in Endless and the original monochrome preview elsewhere. The same renderer
+    /// draws Hero Landing's segmented target rings, ticks, reticle and charge progress without per-frame allocations.
     /// </summary>
     public class RushPreviewFx : MonoBehaviour
     {
@@ -16,6 +15,7 @@ namespace KingLastPiece
         static readonly int CutHalfId = Shader.PropertyToID("_CutHalf"), ArmId = Shader.PropertyToID("_Arm");
         static readonly int LevelId = Shader.PropertyToID("_Level"), FullId = Shader.PropertyToID("_Full");
         static readonly int FadeId = Shader.PropertyToID("_Fade"), PhaseId = Shader.PropertyToID("_Phase");
+        static readonly int EndlessId = Shader.PropertyToID("_Endless"), TargetId = Shader.PropertyToID("_TargetMode");
 
         Mesh mesh;
         Material mat;
@@ -96,12 +96,35 @@ namespace KingLastPiece
             mat.SetFloat(FullId, full ? 1f : 0f);
             mat.SetFloat(FadeId, Mathf.Clamp01(shownFor / 0.12f));
             mat.SetFloat(PhaseId, phase);
+            mat.SetFloat(EndlessId, GameManager.Instance != null && GameManager.Instance.IsEndless ? 1f : 0f);
+            mat.SetFloat(TargetId, 0f);
         }
 
         void Corner(int i, float x, float z)
         {
             verts[i] = new Vector3(x, 0f, z);
             uvs[i] = new Vector2(x, z);
+        }
+
+        /// <summary>UI-like landing reticle; its outer stroke is exactly the damage radius.</summary>
+        public void ShowTarget(Vector3 center, float radius, float level, bool overcharged)
+        {
+            gameObject.SetActive(true);
+            phase += Time.deltaTime;
+            transform.SetPositionAndRotation(center + Vector3.up * Height, Quaternion.identity);
+            float extent = radius + Margin;
+            Corner(0, -extent, -extent);
+            Corner(1, -extent, extent);
+            Corner(2, extent, extent);
+            Corner(3, extent, -extent);
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.RecalculateBounds();
+            mat.SetFloat(TargetId, 1f);
+            mat.SetFloat(CutRangeId, radius);
+            mat.SetFloat(LevelId, Mathf.Clamp01(level));
+            mat.SetFloat(FullId, overcharged ? 1f : 0f);
+            mat.SetFloat(PhaseId, phase);
         }
     }
 }

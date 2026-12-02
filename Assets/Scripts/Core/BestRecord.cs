@@ -66,5 +66,25 @@ namespace KingLastPiece
             PlayerPrefs.Save();
             return true;
         }
+
+        const string ChallengeKey = "KLP.Normal.Challenge.";
+        /// <summary>The furthest unfinished run: the round reached, then the pieces captured.</summary>
+        public static int ChallengeRound => PlayerPrefs.GetInt(ChallengeKey + "Round", 0);
+        public static int ChallengeKills => PlayerPrefs.GetInt(ChallengeKey + "Kills", 0);
+
+        /// <summary>
+        /// Records an unfinished run (round reached, captures); true when it is the new best — never while a clear is on
+        /// record (a clear always ranks above a run that stopped).
+        /// </summary>
+        public static bool SubmitChallenge(int round, int kills)
+        {
+            if (Exists || kills <= 0) return false;
+            bool better = round > ChallengeRound || (round == ChallengeRound && kills > ChallengeKills);
+            if (!better) return false;
+            PlayerPrefs.SetInt(ChallengeKey + "Round", round);
+            PlayerPrefs.SetInt(ChallengeKey + "Kills", kills);
+            PlayerPrefs.Save();
+            return true;
+        }
     }
 }

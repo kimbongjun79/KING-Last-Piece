@@ -71,10 +71,7 @@ namespace KingLastPiece.EditorTools
             if (AssetDatabase.IsValidFolder(Dir))
                 foreach (var guid in AssetDatabase.FindAssets("t:Material", new[] { Dir }))
                     AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(guid));
-            Marble("Assets/Materials/Baked/KLP_material_0.mat", "Marble021", openGLNormal: true,
-                tint: new Color(0.8f, 0.8f, 0.82f));                                              // the White King, a greyer white
-            foreach (var guid in AssetDatabase.FindAssets("KLP_Black_Plastic t:Material", new[] { "Assets/Materials/Baked" }))
-                Marble(AssetDatabase.GUIDToAssetPath(guid), "Marble006");                         // the black pieces
+            RealisticPieces();   // the White King's greyer white marble and the black pieces' dark marble
             var (lights, darks) = TileMaterials();
             foreach (var path in Scenes)
             {
@@ -163,9 +160,10 @@ namespace KingLastPiece.EditorTools
             probe.size = new Vector3(half * 2f + 2f, 8f, half * 2f + 2f);
             probe.blendDistance = 0.5f;
             probe.boxProjection = true;
-            probe.resolution = 128;
+            // The hall's polished board shows the probe sharply (512), the classroom's 256 [제안 - 개발 기본값].
+            probe.resolution = endless ? 256 : 512;
             probe.hdr = true;
-            probe.intensity = endless ? 1f : 0.42f;   // the classroom's glossy board reflects at full strength (ClassroomAmbience.boardReflection)
+            probe.intensity = endless ? 1f : 0.42f;   // the classroom's play-time strength comes from ClassroomAmbience.boardSheen
             probe.importance = 2;
             probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Baked;
             var king = GameObject.Find("WhiteKing");
@@ -218,7 +216,11 @@ namespace KingLastPiece.EditorTools
             return true;
         }
 
-        /// <summary>Puts a marble set (Assets/Textures/&lt;name&gt;_2K-JPG: colour and normal map) on a piece material.</summary>
+        /// <summary>
+        /// Puts a marble set (Assets/Textures/&lt;name&gt;_2K-JPG: colour, normal and roughness maps) on a piece material.
+        /// The smoothness follows the scan's roughness (veins and pores duller than the polished stone around them) through
+        /// a generated metallic-smoothness map, instead of one flat smoothness over the whole piece.
+        /// </summary>
         /// <param name="openGLNormal">Use the set's OpenGL normal map (Unity's convention) instead of the DirectX one.</param>
         /// <param name="tint">Base colour over the marble (white when not given).</param>
         static void Marble(string path, string name, bool openGLNormal = false, Color? tint = null)
@@ -231,13 +233,76 @@ namespace KingLastPiece.EditorTools
             m.SetTexture("_MainTex", color);
             m.SetColor("_BaseColor", tint ?? Color.white);
             m.SetFloat("_Metallic", 0f);
-            m.SetFloat("_Smoothness", 0.55f);
+            var gloss = PolishMap(name);
+            if (gloss != null)
+            {
+                // URP Lit: smoothness = the map's alpha × _Smoothness, metallic = its red (0: marble is not metal).
+                m.SetTexture("_MetallicGlossMap", gloss);
+                m.EnableKeyword("_METALLICSPECGLOSSMAP");
+                m.SetFloat("_SmoothnessTextureChannel", 0f);
+                m.DisableKeyword("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A");
+                m.SetFloat("_Smoothness", 1f);
+            }
+            else m.SetFloat("_Smoothness", 0.55f);
             if (normal != null)
             {
                 m.SetTexture("_BumpMap", normal);
                 m.EnableKeyword("_NORMALMAP");
             }
             EditorUtility.SetDirty(m);
+        }
+
+        /// <summary>Polished-stone smoothness range the roughness scan is remapped into [제안 - 개발 기본값].</summary>
+        const float PolishMin = 0.5f, PolishMax = 0.9f;
+
+        /// <summary>
+        /// The set's metallic-smoothness map (black RGB, alpha = smoothness), made once from its roughness scan:
+        /// smoothness = lerp(<see cref="PolishMin"/>, <see cref="PolishMax"/>, 1 − roughness). Null when the set has no scan.
+        /// </summary>
+        static Texture2D PolishMap(string name)
+        {
+            string dir = $"Assets/Textures/{name}_2K-JPG";
+            string src = $"{dir}/{name}_2K-JPG_Roughness.jpg", dst = $"{dir}/{name}_2K-JPG_Polish.png";
+            if (!File.Exists(dst))
+            {
+                if (!File.Exists(src)) return null;
+                var rough = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+                if (!rough.LoadImage(File.ReadAllBytes(src))) return null;
+                var px = rough.GetPixels32();
+                for (int i = 0; i < px.Length; i++)
+                {
+                    float s = Mathf.Lerp(PolishMin, PolishMax, 1f - px[i].r / 255f);
+                    px[i] = new Color32(0, 0, 0, (byte)Mathf.RoundToInt(s * 255f));
+                }
+                var map = new Texture2D(rough.width, rough.height, TextureFormat.RGBA32, false, true);
+                map.SetPixels32(px);
+                File.WriteAllBytes(dst, map.EncodeToPNG());
+                Object.DestroyImmediate(rough);
+                Object.DestroyImmediate(map);
+                AssetDatabase.ImportAsset(dst);
+                if (AssetImporter.GetAtPath(dst) is TextureImporter importer)
+                {
+                    importer.sRGBTexture = false;
+                    importer.alphaSource = TextureImporterAlphaSource.FromInput;
+                    importer.textureCompression = TextureImporterCompression.CompressedHQ;
+                    importer.SaveAndReimport();
+                }
+            }
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(dst);
+        }
+
+        /// <summary>
+        /// KING ▸ Setup ▸ Realistic Piece Materials: the white and black piece materials only (the marble scans with the
+        /// roughness-driven polish), without rebuilding the scenes. Shared by both modes.
+        /// </summary>
+        [MenuItem("KING/Setup/Realistic Piece Materials")]
+        public static void RealisticPieces()
+        {
+            Marble("Assets/Materials/Baked/KLP_material_0.mat", "Marble021", openGLNormal: true, tint: new Color(0.8f, 0.8f, 0.82f));
+            foreach (var guid in AssetDatabase.FindAssets("KLP_Black_Plastic t:Material", new[] { "Assets/Materials/Baked" }))
+                Marble(AssetDatabase.GUIDToAssetPath(guid), "Marble006");
+            AssetDatabase.SaveAssets();
+            Debug.Log("[LookPass] Piece materials: marble scans with roughness-driven polish.");
         }
 
         /// <summary>One material per tile of the texture, by colour (the light / dark square materials as templates).</summary>

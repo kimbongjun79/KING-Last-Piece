@@ -46,3 +46,19 @@ Thumbs.db
 /Assets/Scenes/EndlessMode.meta
 /Assets/Scenes/NormalMode/
 /Assets/Scenes/NormalMode.meta
+
+# Third-party Asset Store packs: only the files the game references are committed (force-added); the rest stays local
+/Assets/Hovl Studio/
+/Assets/GabrielAguiarProductions/
+/Assets/Travis Game Assets/
+/Assets/Travis Game Assets.meta
+/Assets/Solodream/
+/Assets/Fast Mobile Black Hole URP/
+/Assets/LightningBolt/
+/Assets/LightningBolt.meta
+
+# Stray verification copies made at the project root by a mangled temp path
+/UsersmbcAppDataLocalTemp*
+
+# Demo video ships as a GitHub Release asset (over the 100 MB file limit)
+/Docs/Promo/*.mp4

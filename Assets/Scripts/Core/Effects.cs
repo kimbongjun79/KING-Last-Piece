@@ -3,18 +3,63 @@ using UnityEngine;
 
 namespace KingLastPiece
 {
+    /// <summary>
+    /// Free list of finished effect objects of one kind. A parked object is inactive, unparented and has no
+    /// <see cref="FollowTarget"/>; whoever takes it back puts every field its effect reads back to the value a freshly
+    /// built one starts with (see each effect's spawn code). Parked objects live in the scene and die with it: dead
+    /// entries are skipped. Past <c>cap</c> parked objects, finished effects are destroyed as before.
+    /// </summary>
+    internal static class EffectPool<T> where T : Component
+    {
+        static readonly Stack<T> free = new Stack<T>();
+
+        /// <summary>A parked (inactive) object, or null when none is left.</summary>
+        public static T Take()
+        {
+            while (free.Count > 0)
+            {
+                var c = free.Pop();
+                if (c != null) return c;
+            }
+            return null;
+        }
+
+        /// <summary>Parks a finished effect; false when the pool is full (the caller destroys it as before).</summary>
+        public static bool Park(T c, int cap)
+        {
+            if (free.Count >= cap) return false;
+            var go = c.gameObject;
+            Vfx.Untrack(go);
+            go.SetActive(false);
+            var t = c.transform;
+            if (t.parent != null) t.SetParent(null, false);
+            free.Push(c);
+            return true;
+        }
+    }
+}
+
+namespace KingLastPiece
+{
     /// <summary>Cheap primitive-based VFX: hit sparks and ground shockwaves.</summary>
     public static class Effects
     {
         public static void Sparks(Vector3 pos, Color color, int count = 10, float speed = 5f)
         {
+            // 무쌍: textured Tazo streaks instead of flying cubes (normal mode keeps its cubes).
+            if (ItemVfx.Enabled)
+            {
+                ItemParticleFx.Sparks(pos, color, RangeFx.Count(count), speed);
+                return;
+            }
             var mat = MaterialLib.Emissive(color, 4f);
             for (int i = 0; i < count; i++)
             {
-                var t = PieceFactory.Part(PrimitiveType.Cube, null, pos, Vector3.one * Random.Range(0.06f, 0.13f), mat,
-                    Random.rotation.eulerAngles);
-                Vfx.Track(t.gameObject);
-                var p = t.gameObject.AddComponent<SparkParticle>();
+                // Same Random draws, in the same order, as the PieceFactory.Part call this replaces.
+                var scale = Vector3.one * Random.Range(0.06f, 0.13f);
+                var euler = Random.rotation.eulerAngles;
+                var p = SparkParticle.Spawn(pos, scale, mat, euler);
+                Vfx.Track(p.gameObject);
                 Vector3 dir = Random.onUnitSphere;
                 dir.y = Mathf.Abs(dir.y) + 0.3f;
                 p.velocity = dir.normalized * speed * Random.Range(0.5f, 1.2f);
@@ -24,12 +69,34 @@ namespace KingLastPiece
 
         public static void Shockwave(Vector3 center, float radius, Color color, float duration = 0.4f)
         {
+            // 무쌍: a textured shock ring (crisp front, soft trailing gradient, debris) instead of the flat emissive disc.
+            if (ItemVfx.Enabled && GroundMarker.Burst(center, radius, color, duration)) return;
             center.y = 0.03f;
-            var t = PieceFactory.Part(PrimitiveType.Cylinder, null, center, new Vector3(0.1f, 0.01f, 0.1f),
-                MaterialLib.Emissive(color, 2.5f));
-            var s = t.gameObject.AddComponent<ShockwaveFx>();
+            var mat = MaterialLib.Emissive(color, 2.5f);
+            var scale = new Vector3(0.1f, 0.01f, 0.1f);
+            var s = EffectPool<ShockwaveFx>.Take();
+            if (s == null) s = PieceFactory.FxPart(PrimitiveType.Cylinder, null, center, scale, mat).gameObject.AddComponent<ShockwaveFx>();
+            else
+            {
+                Reuse(s.transform, null, center, scale, mat, default);
+                s.ResetClock();
+            }
             s.radius = radius;
             s.duration = duration;
+        }
+
+        /// <summary>
+        /// Puts a parked primitive (built by <see cref="PieceFactory.Part"/>) back exactly as Part builds a new one, then
+        /// wakes it. Part's other settings (mesh, renderer defaults, layer, name) are never changed by the effects.
+        /// </summary>
+        internal static void Reuse(Transform t, Transform parent, Vector3 pos, Vector3 scale, Material mat, Vector3 euler)
+        {
+            t.SetParent(parent, false);
+            t.localPosition = pos;
+            t.localRotation = Quaternion.Euler(euler);
+            t.localScale = scale;
+            t.GetComponent<Renderer>().sharedMaterial = mat;
+            t.gameObject.SetActive(true);
         }
 
         /// <summary>
@@ -47,24 +114,30 @@ namespace KingLastPiece
         public static void Wave(Vector3 center, float radius, Color color, float duration = 0.6f, int rings = 2)
         {
             for (int i = 0; i < rings; i++)
-            {
-                var go = new GameObject("DarkWave");
-                go.transform.position = new Vector3(center.x, 0.035f, center.z);
-                var w = go.AddComponent<DarkWaveFx>();
-                w.radius = radius * (1f - 0.25f * i);
-                w.duration = duration;
-                w.delay = i * 0.12f;
-                w.thickness = i == 0 ? 0.22f : 0.12f;
-                w.color = color;
-            }
+                DarkWaveFx.Spawn(new Vector3(center.x, 0.035f, center.z), radius * (1f - 0.25f * i), duration, i * 0.12f,
+                    i == 0 ? 0.22f : 0.12f, color);
         }
     }
 
     public class SparkParticle : MonoBehaviour
     {
+        const int PoolCap = 256;
         public Vector3 velocity;
         public float life, maxLife;
         Vector3 startScale;
+
+        /// <summary>
+        /// A spark cube placed as <see cref="PieceFactory.Part"/> places a new one. The caller sets velocity and life; a
+        /// reused spark's <see cref="FollowTarget"/> was removed when it was parked.
+        /// </summary>
+        internal static SparkParticle Spawn(Vector3 pos, Vector3 scale, Material mat, Vector3 euler)
+        {
+            var p = EffectPool<SparkParticle>.Take();
+            if (p == null) p = PieceFactory.FxPart(PrimitiveType.Cube, null, pos, scale, mat, euler).gameObject.AddComponent<SparkParticle>();
+            else Effects.Reuse(p.transform, null, pos, scale, mat, euler);
+            p.startScale = scale;   // what Start reads on a new spark
+            return p;
+        }
 
         void Start() => startScale = transform.localScale;
 
@@ -81,14 +154,18 @@ namespace KingLastPiece
             }
             life -= dt;
             transform.localScale = startScale * Mathf.Clamp01(life / maxLife);
-            if (life <= 0f) Destroy(gameObject);
+            if (life <= 0f && !EffectPool<SparkParticle>.Park(this, PoolCap)) Destroy(gameObject);
         }
     }
 
     public class ShockwaveFx : MonoBehaviour
     {
+        const int PoolCap = 32;
         public float radius = 2f, duration = 0.4f;
         float t;
+
+        /// <summary>Back to a new ring's clock (radius and duration are set by the spawner).</summary>
+        internal void ResetClock() => t = 0f;
 
         void Update()
         {
@@ -100,7 +177,7 @@ namespace KingLastPiece
             var pos = transform.position;
             pos.y = p < 0.5f ? 0.03f : Mathf.Lerp(0.03f, -0.1f, (p - 0.5f) * 2f);
             transform.position = pos;
-            if (p >= 1f) Destroy(gameObject);
+            if (p >= 1f && !EffectPool<ShockwaveFx>.Park(this, PoolCap)) Destroy(gameObject);
         }
     }
 
@@ -109,14 +186,42 @@ namespace KingLastPiece
     {
         public float radius = 1.5f, duration = 0.6f, delay, thickness = 0.2f;
         public Color color = new Color(0.02f, 0.02f, 0.03f);
-        const int Segments = 72;
+        const int Segments = 72, PoolCap = 32;
+        static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         float t;
         Mesh mesh;
         Vector3[] verts;
         MeshRenderer mr;
-        Material mat;
+        Material mat, matSource;
 
-        void Start()
+        /// <summary>One ring at <paramref name="pos"/>; a parked ring keeps its mesh and, for the same colour, its material.</summary>
+        internal static void Spawn(Vector3 pos, float radius, float duration, float delay, float thickness, Color color)
+        {
+            var w = EffectPool<DarkWaveFx>.Take();
+            bool reused = w != null;
+            if (!reused)
+            {
+                var go = new GameObject("DarkWave");
+                go.transform.position = pos;
+                w = go.AddComponent<DarkWaveFx>();
+                w.Build();
+            }
+            else
+            {
+                w.transform.SetPositionAndRotation(pos, Quaternion.identity);
+                w.transform.localScale = Vector3.one;
+                w.t = 0f;
+            }
+            w.radius = radius;
+            w.duration = duration;
+            w.delay = delay;
+            w.thickness = thickness;
+            w.color = color;
+            w.Paint();
+            if (reused) w.gameObject.SetActive(true);
+        }
+
+        void Build()
         {
             // A flat annulus mesh rebuilt each frame (inner/outer radius), so the ring stays perfectly round.
             verts = new Vector3[Segments * 2];
@@ -133,11 +238,29 @@ namespace KingLastPiece
             gameObject.AddComponent<MeshFilter>().sharedMesh = mesh;
             mr = gameObject.AddComponent<MeshRenderer>();
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            // Own material instance so the alpha can fade without touching the shared cache.
-            mat = new Material(MaterialLib.Transparent(new Color(color.r, color.g, color.b, Effects.WaveAlpha)));
-            mr.sharedMaterial = mat;
+        }
+
+        /// <summary>
+        /// Own material instance so the alpha can fade without touching the shared cache. A reused ring of the same
+        /// colour copies every property back from the same source a new instance is made from; hidden until its first
+        /// Update past the delay rebuilds the mesh.
+        /// </summary>
+        void Paint()
+        {
+            var src = MaterialLib.Transparent(new Color(color.r, color.g, color.b, Effects.WaveAlpha));
+            if (mat == null || matSource != src)
+            {
+                if (mat != null) Destroy(mat);
+                mat = new Material(src);
+                matSource = src;
+                mr.sharedMaterial = mat;
+            }
+            else mat.CopyPropertiesFromMaterial(src);
             mr.enabled = false;
         }
+
+        // Kept (empty) so a new ring still joins the update loop through Start, as it did when Start built it.
+        void Start() { }
 
         void Update()
         {
@@ -158,15 +281,17 @@ namespace KingLastPiece
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
             mr.enabled = true;
-            var c = mat.GetColor("_BaseColor");
+            var c = mat.GetColor(BaseColorId);
             c.a = Effects.WaveAlpha * (1f - p * p);
-            mat.SetColor("_BaseColor", c);
-            if (p >= 1f)
-            {
-                Destroy(mat);
-                Destroy(mesh);
-                Destroy(gameObject);
-            }
+            mat.SetColor(BaseColorId, c);
+            if (p >= 1f && !EffectPool<DarkWaveFx>.Park(this, PoolCap)) Destroy(gameObject);
+        }
+
+        // The ring's own mesh and material go with it (also when a parked ring dies with its scene).
+        void OnDestroy()
+        {
+            if (mat != null) Destroy(mat);
+            if (mesh != null) Destroy(mesh);
         }
     }
 }
@@ -185,6 +310,8 @@ namespace KingLastPiece
         public Color color;
         const int Segments = 18;
         const float Alpha = 0.55f;
+        /// <summary>Radius up to which the band keeps its authored width (about a normal heavy's reach).</summary>
+        const float ThickRadius = 2.6f;
         float t;
         int segments, spawned;
         Material ivoryMat, onyxMat;
@@ -219,30 +346,50 @@ namespace KingLastPiece
             {
                 float a = from + step * (spawned + 0.5f);
                 Vector3 dir = Quaternion.Euler(0f, a, 0f) * forward;
-                // Thicker in the middle of the arc, tapered at both ends (a full ring stays even).
+                // Thicker in the middle of the arc, tapered at both ends (a full ring stays even); a grown reach widens the
+                // band with it (up to ×3) so a big arc doesn't read as a hairline far from the King.
                 float k = ring ? 0.8f : Mathf.Sin((spawned + 0.5f) / segments * Mathf.PI);
-                float w = 0.08f + 0.14f * k;
+                float w = (0.08f + 0.14f * k) * Mathf.Clamp(radius / ThickRadius, 1f, 3f);
                 var rot = (Quaternion.LookRotation(dir) * Quaternion.Euler(0f, 90f, 0f)).eulerAngles;
                 for (int lane = 0; lane < 2; lane++)
                 {
                     // Outer lane ivory, inner lane onyx; each lane's chord matches its own radius so they stay seamless.
                     float r = radius + (lane == 0 ? 0.5f : -0.5f) * w;
                     float chord = Mathf.Abs(step) * Mathf.Deg2Rad * r;
-                    PieceFactory.Part(PrimitiveType.Cube, transform, center + dir * r + Vector3.up * 0.04f,
-                            new Vector3(w, 0.01f, chord), lane == 0 ? ivoryMat : onyxMat, rot)
-                        .gameObject.AddComponent<FadeSink>().life = life;
+                    FadeSink.Spawn(transform, center + dir * r + Vector3.up * 0.04f, new Vector3(w, 0.01f, chord),
+                        lane == 0 ? ivoryMat : onyxMat, rot, life);
                 }
             }
             if (spawned >= segments && transform.childCount == 0) Destroy(gameObject);
         }
     }
 
-    /// <summary>Shrinks a piece of opaque VFX to nothing, then destroys it.</summary>
+    /// <summary>Shrinks a piece of opaque VFX to nothing, then destroys it (or parks it, when it came from <see cref="Spawn"/>).</summary>
     public class FadeSink : MonoBehaviour
     {
+        const int PoolCap = 192;
         public float life = 0.3f;
         float t;
         Vector3 start;
+        bool pooled;
+
+        /// <summary>A pooled cube placed as <see cref="PieceFactory.Part"/> places a new one, shrinking away over <paramref name="life"/>.</summary>
+        internal static void Spawn(Transform parent, Vector3 pos, Vector3 scale, Material mat, Vector3 euler, float life)
+        {
+            var s = EffectPool<FadeSink>.Take();
+            if (s == null)
+            {
+                s = PieceFactory.FxPart(PrimitiveType.Cube, parent, pos, scale, mat, euler).gameObject.AddComponent<FadeSink>();
+                s.pooled = true;
+            }
+            else
+            {
+                Effects.Reuse(s.transform, parent, pos, scale, mat, euler);
+                s.t = 0f;
+            }
+            s.start = scale;   // what Start reads on a new one
+            s.life = life;
+        }
 
         void Start() => start = transform.localScale;
 
@@ -251,7 +398,7 @@ namespace KingLastPiece
             t += Time.deltaTime;
             float p = Mathf.Clamp01(t / life);
             transform.localScale = new Vector3(start.x * (1f - p), start.y, start.z * (1f - p * 0.5f));
-            if (p >= 1f) Destroy(gameObject);
+            if (p >= 1f && !(pooled && EffectPool<FadeSink>.Park(this, PoolCap))) Destroy(gameObject);
         }
     }
 }
@@ -267,7 +414,49 @@ namespace KingLastPiece
     public static class Crumble
     {
         static PhysicsMaterial rubble;
-        static readonly List<Collider> batch = new List<Collider>();
+        // Main-thread scratch reused by every shatter (a death in a crowded 무쌍 frame used to allocate its whole mesh
+        // several times over). None of these escape a call: meshes copy what they are given.
+        static readonly List<Vector3> meshVerts = new List<Vector3>(), meshNorms = new List<Vector3>();
+        static readonly List<Vector2> meshUvs = new List<Vector2>();
+        static readonly List<int> meshTris = new List<int>();
+        static readonly List<Vector3> pieceVerts = new List<Vector3>(), pieceNorms = new List<Vector3>();
+        static readonly List<Vector2> pieceUvs = new List<Vector2>();
+        static readonly List<int> pieceTris = new List<int>();
+        static readonly List<Vector3> seeds = new List<Vector3>();
+        static readonly List<List<int>> buckets = new List<List<int>>();
+        static readonly List<int> chipBucket = new List<int>();
+        static readonly Dictionary<int, int> shardRemap = new Dictionary<int, int>();
+        static readonly List<Vector3> shardVerts = new List<Vector3>(), shardNorms = new List<Vector3>();
+        static readonly List<Vector2> shardUvs = new List<Vector2>();
+        static readonly List<int> shardTris = new List<int>();
+        static readonly List<Vector3> insideNorms = new List<Vector3>(), fixedNorms = new List<Vector3>();
+        static readonly List<int> insideTris = new List<int>();
+        // [제안 - 개발 기본값] Visual-only budgets; normal-mode rubble remains unrestricted. Lowered for frame time:
+        // 160 → 100 live, 48 → 30 per frame, and at most 6 shards per corpse (two height layers of three).
+        const int MusouMaxChunks = 100, MusouChunksPerFrame = 30, MusouDeathLayers = 2, MusouShardsPerLayer = 3;
+        /// <summary>
+        /// Rubble lives on its own physics layer (31, unused by the project) that never collides with itself: shards of
+        /// different corpses no longer test against each other, and one corpse's shards need no IgnoreCollision pairs.
+        /// They still land on the board and bounce off everything else.
+        /// </summary>
+        public const int DebrisLayer = 31;
+        static bool layerReady;
+
+        static void EnsureLayer()
+        {
+            if (layerReady) return;
+            layerReady = true;
+            Physics.IgnoreLayerCollision(DebrisLayer, DebrisLayer, true);
+        }
+        static int debrisFrame = -1, debrisAdmissions;
+
+        static bool CanSpawnChunk()
+        {
+            var game = GameManager.Instance;
+            if (game == null || !game.IsEndless) return true;
+            if (debrisFrame != Time.frameCount) { debrisFrame = Time.frameCount; debrisAdmissions = 0; }
+            return CrumbleChunk.Live < MusouMaxChunks && debrisAdmissions < MusouChunksPerFrame;
+        }
 
         static PhysicsMaterial Rubble => rubble != null ? rubble : rubble = new PhysicsMaterial("Rubble")
         {
@@ -278,63 +467,78 @@ namespace KingLastPiece
         /// <param name="away">Direction of the killing blow (from the attacker through the piece).</param>
         /// <param name="interior">Colour of the shards' inside faces.</param>
         /// <param name="force">~1 for a normal hit, up to ~2.5 for a big finisher.</param>
-        public static void Spawn(Renderer[] renderers, Vector3 away, Color interior, float force = 1f)
+        public static void Spawn(IReadOnlyList<Renderer> renderers, Vector3 away, Color interior, float force = 1f)
         {
-            if (renderers == null || renderers.Length == 0) return;
+            if (renderers == null || renderers.Count == 0) return;
+            // Refuse before copying and partitioning the victim's mesh, not after constructing the shards.
+            if (!CanSpawnChunk()) return;
             away.y = 0f;
             away = away.sqrMagnitude > 0.001f ? away.normalized : Random.insideUnitSphere.normalized;
             away.y = 0f;
 
             Bounds b = renderers[0].bounds;
-            foreach (var r in renderers) b.Encapsulate(r.bounds);
+            for (int i = 0; i < renderers.Count; i++) b.Encapsulate(renderers[i].bounds);
             var inside = MaterialLib.Get(interior, 0.15f);
 
-            batch.Clear();
+            EnsureLayer();
+            // Shards start interpenetrating: their layer never collides with itself, so they only meet the world.
             if (!SpawnShards(renderers, b, away, inside, force)) SpawnBlocks(b, renderers[0].sharedMaterial, away, force);
-            // Shards start interpenetrating: they only collide with the world, not with each other.
-            for (int i = 0; i < batch.Count; i++)
-                for (int j = i + 1; j < batch.Count; j++) Physics.IgnoreCollision(batch[i], batch[j]);
-            batch.Clear();
 
             var dust = new Color(0.22f, 0.2f, 0.18f);
             Effects.Sparks(new Vector3(b.center.x, b.min.y + 0.2f, b.center.z), dust, 18, 4f);
         }
 
         /// <summary>Splits the surface into Voronoi-like shards around seed points stacked in height layers.</summary>
-        static bool SpawnShards(Renderer[] renderers, Bounds b, Vector3 away, Material inside, float force)
+        static bool SpawnShards(IReadOnlyList<Renderer> renderers, Bounds b, Vector3 away, Material inside, float force)
         {
-            var verts = new List<Vector3>();
-            var norms = new List<Vector3>();
-            var uvs = new List<Vector2>();
-            var tris = new List<int>();
+            var verts = pieceVerts;
+            var norms = pieceNorms;
+            var uvs = pieceUvs;
+            var tris = pieceTris;
+            verts.Clear();
+            norms.Clear();
+            uvs.Clear();
+            tris.Clear();
             Material mat = null;
 
-            foreach (var r in renderers)
+            for (int ri = 0; ri < renderers.Count; ri++)
             {
+                var r = renderers[ri];
                 var mf = r.GetComponent<MeshFilter>();
                 if (mf == null || mf.sharedMesh == null || !mf.sharedMesh.isReadable) continue;
                 var mesh = mf.sharedMesh;
                 var m = r.transform.localToWorldMatrix;
                 int baseIndex = verts.Count;
-                var mv = mesh.vertices;
-                var mn = mesh.normals;
-                var mu = mesh.uv;
-                for (int i = 0; i < mv.Length; i++)
+                mesh.GetVertices(meshVerts);
+                mesh.GetNormals(meshNorms);
+                mesh.GetUVs(0, meshUvs);
+                int count = meshVerts.Count;
+                bool hasNormals = meshNorms.Count == count, hasUvs = meshUvs.Count == count;
+                for (int i = 0; i < count; i++)
                 {
-                    verts.Add(m.MultiplyPoint3x4(mv[i]));
-                    norms.Add(mn.Length == mv.Length ? m.MultiplyVector(mn[i]).normalized : Vector3.up);
-                    uvs.Add(mu.Length == mv.Length ? mu[i] : Vector2.zero);
+                    verts.Add(m.MultiplyPoint3x4(meshVerts[i]));
+                    norms.Add(hasNormals ? m.MultiplyVector(meshNorms[i]).normalized : Vector3.up);
+                    uvs.Add(hasUvs ? meshUvs[i] : Vector2.zero);
                 }
                 for (int s = 0; s < mesh.subMeshCount; s++)
-                    foreach (int idx in mesh.GetTriangles(s)) tris.Add(baseIndex + idx);
+                {
+                    mesh.GetTriangles(meshTris, s);
+                    for (int i = 0; i < meshTris.Count; i++) tris.Add(baseIndex + meshTris[i]);
+                }
                 if (mat == null) mat = r.sharedMaterial;
             }
+            meshVerts.Clear();
+            meshNorms.Clear();
+            meshUvs.Clear();
+            meshTris.Clear();
             if (tris.Count < 30) return false;
 
             // Seeds: a few per height layer, slightly inside the silhouette.
             int layers = Mathf.Clamp(Mathf.RoundToInt(b.size.y / 0.45f), 3, 6);
             int perLayer = b.extents.x > 0.6f ? 4 : 3;
-            var seeds = new List<Vector3>();
+            // At most six larger fragments per corpse: bound partition work as well as live physics bodies.
+            if (GameManager.Instance != null && GameManager.Instance.IsEndless) { layers = MusouDeathLayers; perLayer = MusouShardsPerLayer; }
+            seeds.Clear();
             float r0 = Mathf.Min(b.extents.x, b.extents.z);
             for (int l = 0; l < layers; l++)
             {
@@ -348,8 +552,8 @@ namespace KingLastPiece
             }
 
             // Assign each triangle to its nearest seed.
-            var buckets = new List<int>[seeds.Count];
-            for (int i = 0; i < buckets.Length; i++) buckets[i] = new List<int>();
+            while (buckets.Count < seeds.Count) buckets.Add(new List<int>());
+            for (int i = 0; i < seeds.Count; i++) buckets[i].Clear();
             for (int t = 0; t < tris.Count; t += 3)
             {
                 Vector3 c = (verts[tris[t]] + verts[tris[t + 1]] + verts[tris[t + 2]]) / 3f;
@@ -389,17 +593,15 @@ namespace KingLastPiece
             away.y = 0f;
             away = away.sqrMagnitude > 0.001f ? away.normalized : Random.insideUnitSphere.normalized;
             away.y = 0f;
-            batch.Clear();
+            EnsureLayer();
             foreach (var chip in chips)
             {
                 if (chip.tris.Count < 3) continue;
-                var bucket = new List<int>(chip.tris.Count / 3);
+                var bucket = chipBucket;
+                bucket.Clear();
                 for (int t = 0; t < chip.tris.Count; t += 3) bucket.Add(t);
                 SpawnShard(bucket, chip.verts, chip.norms, chip.uvs, chip.tris, chip.material, null, bounds, away, force);
             }
-            for (int i = 0; i < batch.Count; i++)
-                for (int j = i + 1; j < batch.Count; j++) Physics.IgnoreCollision(batch[i], batch[j]);
-            batch.Clear();
         }
 
         /// <summary>
@@ -409,11 +611,17 @@ namespace KingLastPiece
         static void SpawnShard(List<int> bucket, List<Vector3> verts, List<Vector3> norms, List<Vector2> uvs, List<int> tris,
             Material mat, Material inside, Bounds b, Vector3 away, float force)
         {
-            var remap = new Dictionary<int, int>();
-            var sv = new List<Vector3>();
-            var sn = new List<Vector3>();
-            var su = new List<Vector2>();
-            var st = new List<int>(bucket.Count * 3);
+            if (!CanSpawnChunk()) return;
+            var remap = shardRemap;
+            var sv = shardVerts;
+            var sn = shardNorms;
+            var su = shardUvs;
+            var st = shardTris;
+            remap.Clear();
+            sv.Clear();
+            sn.Clear();
+            su.Clear();
+            st.Clear();
             Vector3 centroid = Vector3.zero;
             foreach (int t in bucket)
             {
@@ -444,9 +652,11 @@ namespace KingLastPiece
             if (inside != null)
             {
                 // Inside faces: same shell, reversed winding and normals, in the interior colour.
-                var inNormals = new List<Vector3>(sn.Count);
-                foreach (var n in sn) inNormals.Add(-n);
-                var inTris = new List<int>(st.Count);
+                var inNormals = insideNorms;
+                inNormals.Clear();
+                for (int i = 0; i < sn.Count; i++) inNormals.Add(-sn[i]);
+                var inTris = insideTris;
+                inTris.Clear();
                 for (int i = 0; i < st.Count; i += 3) { inTris.Add(st[i]); inTris.Add(st[i + 2]); inTris.Add(st[i + 1]); }
                 inner = BuildMesh("ShardInside", sv, inNormals, su, inTris);
                 var back = new GameObject("Inside");
@@ -490,7 +700,9 @@ namespace KingLastPiece
             bool bad = false;
             for (int i = 0; i < n.Count && !bad; i++) bad = !(n[i].sqrMagnitude > 0.25f);   // also catches NaN
             if (!bad) return n;
-            var fixedN = new List<Vector3>(n);
+            var fixedN = fixedNorms;
+            fixedN.Clear();
+            fixedN.AddRange(n);
             for (int i = 0; i + 2 < t.Count; i += 3)
             {
                 Vector3 face = Vector3.Cross(v[t[i + 1]] - v[t[i]], v[t[i + 2]] - v[t[i]]);
@@ -508,8 +720,10 @@ namespace KingLastPiece
         static void Launch(GameObject go, Collider col, Vector3 velocity, float size, Mesh outer = null, Mesh inner = null)
         {
             col.sharedMaterial = Rubble;
-            batch.Add(col);
+            go.layer = DebrisLayer;
+            foreach (Transform child in go.transform) child.gameObject.layer = DebrisLayer;
             var rb = go.AddComponent<Rigidbody>();
+            debrisAdmissions++;
             rb.mass = Mathf.Clamp(size * 0.6f, 0.1f, 1.5f);
             rb.linearDamping = 0.1f;
             rb.angularDamping = 0.4f;
@@ -519,7 +733,9 @@ namespace KingLastPiece
             rb.angularVelocity = Random.onUnitSphere * Random.Range(6f, 14f);
             var chunk = go.AddComponent<CrumbleChunk>();
             chunk.ownedMeshes = new[] { outer, inner };
-            chunk.settleTime = Random.Range(2.4f, 3.2f);
+            chunk.settleTime = Random.Range(1.1f, 1.5f);
+            chunk.body = rb;
+            chunk.shell = col;
         }
 
         /// <summary>Fallback for pieces without a readable mesh: a modest burst of small blocks.</summary>
@@ -528,6 +744,7 @@ namespace KingLastPiece
             Vector3 c = b.center;
             float baseR = Mathf.Max(0.15f, Mathf.Min(b.extents.x, b.extents.z));
             int layers = Mathf.Clamp(Mathf.RoundToInt(b.size.y / 0.3f), 3, 10);
+            if (GameManager.Instance != null && GameManager.Instance.IsEndless) layers = MusouDeathLayers;
             for (int l = 0; l < layers; l++)
             {
                 float h = (l + 0.5f) / layers;
@@ -535,6 +752,7 @@ namespace KingLastPiece
                 float r = baseR * Mathf.Lerp(0.7f, 0.45f, h);
                 for (int k = 0; k < 3; k++)
                 {
+                    if (!CanSpawnChunk()) return;
                     Vector3 dir = Quaternion.Euler(0f, Random.value * 360f, 0f) * Vector3.forward;
                     float s = Random.Range(0.1f, 0.18f);
                     var t = PieceFactory.Part(PrimitiveType.Cube, null, new Vector3(c.x, y, c.z) + dir * r * 0.6f,
@@ -549,28 +767,49 @@ namespace KingLastPiece
     /// <summary>One piece of physics rubble: tumbles freely, then turns kinematic, sinks into the board and goes.</summary>
     public class CrumbleChunk : MonoBehaviour
     {
-        public float settleTime = 2.8f;
+        public static int Live { get; private set; }
+        void Awake() => Live++;
+        public float settleTime = 1.3f;
         public Mesh[] ownedMeshes;  // runtime shard meshes, freed with the chunk
-        const float SinkTime = 0.6f;
+        internal Rigidbody body;
+        internal Collider shell;
+        const float SinkTime = 0.45f;
+        // A shard that has come to rest on the board is frozen at once (kinematic, collider off) instead of being simulated
+        // until settleTime: it lies exactly where it stopped, and the physics step stops carrying it [제안 - 개발 기본값].
+        const float RestAfter = 0.35f, RestSpeed = 0.15f, RestSpin = 0.6f;
         float age;
-        bool sinking;
+        bool sinking, resting;
 
         void OnDestroy()
         {
+            Live--;
             if (ownedMeshes == null) return;
             foreach (var m in ownedMeshes) if (m != null) Destroy(m);
+        }
+
+        void Freeze()
+        {
+            if (body != null) body.isKinematic = true;
+            if (shell != null) shell.enabled = false;
         }
 
         void Update()
         {
             age += Time.deltaTime;
-            if (age < settleTime) return;
+            if (age < settleTime)
+            {
+                if (!resting && age >= RestAfter && body != null && !body.isKinematic &&
+                    body.linearVelocity.sqrMagnitude < RestSpeed * RestSpeed && body.angularVelocity.sqrMagnitude < RestSpin * RestSpin)
+                {
+                    resting = true;
+                    Freeze();
+                }
+                return;
+            }
             if (!sinking)
             {
                 sinking = true;
-                var rb = GetComponent<Rigidbody>();
-                if (rb != null) rb.isKinematic = true;
-                foreach (var c in GetComponentsInChildren<Collider>()) c.enabled = false;
+                Freeze();
             }
             transform.position += Vector3.down * (0.5f * Time.deltaTime / SinkTime);
             if (age >= settleTime + SinkTime) Destroy(gameObject);

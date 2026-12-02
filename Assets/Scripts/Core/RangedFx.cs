@@ -23,6 +23,9 @@ namespace KingLastPiece
             return lib != null && lib.rangedTextures != null && i < lib.rangedTextures.Length ? lib.rangedTextures[i] : null;
         }
 
+        /// <summary>An additive particle material (the elite aura's URP particle shader) showing <paramref name="tex"/>.</summary>
+        internal static Material AdditiveMaterial(string name, Texture2D tex) => Additive(name, tex);
+
         static Material Additive(string name, Texture2D tex)
         {
             var template = Template();
@@ -57,6 +60,48 @@ namespace KingLastPiece
             }
         }
 
+        static Texture2D ringTex, glowTex;
+        /// <summary>Where <see cref="RingTexture"/>'s bright band sits, as a share of the quad's half-size.</summary>
+        public const float RingBand = 0.8f;
+
+        /// <summary>
+        /// A soft shock ring (white, alpha only): a thin bright band at <see cref="RingBand"/> inside a wide faint halo,
+        /// with a faint fill toward the centre and nothing at the edge.
+        /// </summary>
+        public static Texture2D RingTexture => ringTex ??= Radial("Soft Ring", 128, d =>
+        {
+            float band = Mathf.Exp(-Sq((d - RingBand) / 0.03f));
+            float halo = 0.35f * Mathf.Exp(-Sq((d - RingBand + 0.04f) / 0.11f));
+            float fill = 0.07f * Mathf.SmoothStep(0.15f, RingBand, d);
+            return (band + halo + fill) * (1f - Mathf.SmoothStep(0.9f, 1f, d));
+        });
+
+        /// <summary>A soft round glow (white, alpha only): full at the centre, falling off smoothly to nothing at the edge.</summary>
+        public static Texture2D GlowTexture => glowTex ??= Radial("Soft Glow", 64, d =>
+        {
+            float k = Mathf.Clamp01(1f - d);
+            return k * k * (0.55f + 0.45f * k);
+        });
+
+        static float Sq(float x) => x * x;
+
+        static Texture2D Radial(string name, int size, System.Func<float, float> alpha)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false) { name = name, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+            var px = new Color32[size * size];
+            float half = size * 0.5f;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x + 0.5f - half) / half, dy = (y + 0.5f - half) / half;
+                    byte a = (byte)(Mathf.Clamp01(alpha(Mathf.Sqrt(dx * dx + dy * dy))) * 255f);
+                    px[y * size + x] = new Color32(255, 255, 255, a);
+                }
+            tex.SetPixels32(px);
+            tex.Apply(false, true);
+            return tex;
+        }
+
         static Mesh quad;
         /// <summary>A unit quad facing -Z with white vertex colours (the particle shader multiplies by them).</summary>
         public static Mesh Quad
@@ -84,16 +129,6 @@ namespace KingLastPiece
             f.size = size;
             f.color = color;
             f.life = life;
-        }
-
-        /// <summary>A lightning bolt flickering from <paramref name="from"/> to <paramref name="to"/>.</summary>
-        public static void Bolt(Vector3 from, Vector3 to, float life = 0.28f)
-        {
-            var go = new GameObject("Bolt");
-            var b = go.AddComponent<BoltFx>();
-            b.from = from;
-            b.to = to;
-            b.life = life;
         }
     }
 
@@ -134,77 +169,6 @@ namespace KingLastPiece
         }
 
         void OnDestroy() { if (mat != null) Destroy(mat); }
-    }
-
-    /// <summary>A jagged bolt (a glowing streak around a thin white core) re-drawn every few frames so it crackles.</summary>
-    public class BoltFx : MonoBehaviour
-    {
-        const int Segments = 9;
-        const float Jitter = 0.38f, Redraw = 0.04f;
-        static readonly Color Glow = new Color(0.62f, 0.8f, 1f);
-        public Vector3 from, to;
-        public float life = 0.28f;
-        LineRenderer glow, core;
-        Material glowMat;
-        float t, redraw;
-
-        void Start()
-        {
-            glowMat = new Material(RangedFx.Streak);
-            glow = Line("Glow", glowMat, 0.45f);
-            core = Line("Core", RangedFx.White, 0.07f);
-            Shape();
-        }
-
-        LineRenderer Line(string name, Material m, float width)
-        {
-            var go = new GameObject(name);
-            go.transform.SetParent(transform, false);
-            var l = go.AddComponent<LineRenderer>();
-            l.sharedMaterial = m;
-            l.positionCount = Segments + 1;
-            l.widthMultiplier = width;
-            l.textureMode = LineTextureMode.Stretch;
-            l.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            l.receiveShadows = false;
-            l.numCapVertices = 2;
-            return l;
-        }
-
-        void Shape()
-        {
-            Vector3 along = to - from;
-            Vector3 side = Vector3.Cross(along.normalized, Vector3.up);
-            if (side.sqrMagnitude < 0.01f) side = Vector3.right;
-            side.Normalize();
-            for (int i = 0; i <= Segments; i++)
-            {
-                float k = i / (float)Segments;
-                Vector3 p = from + along * k;
-                if (i > 0 && i < Segments)
-                {
-                    float j = Jitter * Mathf.Sin(k * Mathf.PI);
-                    p += side * Random.Range(-j, j) + Vector3.up * Random.Range(-j, j) * 0.6f;
-                }
-                glow.SetPosition(i, p);
-                core.SetPosition(i, p);
-            }
-        }
-
-        void Update()
-        {
-            t += Time.deltaTime;
-            redraw -= Time.deltaTime;
-            if (redraw <= 0f) { redraw = Redraw; Shape(); }
-            float a = 1f - Mathf.Clamp01(t / life);
-            // A flicker: the bolt blinks a little as it fades.
-            a *= Random.value < 0.2f ? 0.4f : 1f;
-            glow.startColor = glow.endColor = new Color(Glow.r, Glow.g, Glow.b, a);
-            core.startColor = core.endColor = new Color(1f, 1f, 1f, a);
-            if (t >= life) Destroy(gameObject);
-        }
-
-        void OnDestroy() { if (glowMat != null) Destroy(glowMat); }
     }
 
     /// <summary>

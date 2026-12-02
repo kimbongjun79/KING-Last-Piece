@@ -35,10 +35,28 @@ namespace KingLastPiece
 
         IEnumerator Shot(string file)
         {
-            yield return new WaitForEndOfFrame();
+            // Taken as this frame ends. No WaitForEndOfFrame: it never resumes while the player window renders nothing
+            // (minimised / covered), which stalled whole runs; two plain frames always pass.
             ScreenCapture.CaptureScreenshot(Path.Combine(dir, file));
+            Progress(file);
+            yield return null;
             yield return null;
         }
+
+        /// <summary>Each step to the player log and progress.log at once, so a stalled run shows where it stopped.</summary>
+        void Progress(string what)
+        {
+            string line = $"{Time.realtimeSinceStartup:0.0}s f{Time.frameCount} {what} boss={(boss != null ? boss.StateCode + " " + boss.AttackLabel : "-")}";
+            Debug.Log("[megashot] " + line);
+            File.AppendAllText(Path.Combine(dir, "progress.log"), line + "\n");
+        }
+
+        /// <summary>Every wait gives up after this many real seconds (and logs it), then the run goes on to the next shot.</summary>
+        const float WaitLimit = 40f;
+
+        static bool Waiting(float since) => Time.realtimeSinceStartup - since < WaitLimit;
+
+        void FlushLog() => File.WriteAllText(Path.Combine(dir, "megatron.tsv"), log.ToString());
 
         void View(Vector3 pos, Vector3 lookAt)
         {
@@ -55,6 +73,9 @@ namespace KingLastPiece
         {
             game = GameManager.Instance;
             Application.targetFrameRate = 60;
+            // A capture run must keep going when its window loses focus (otherwise the player pauses with no error).
+            Application.runInBackground = true;
+            File.WriteAllText(Path.Combine(dir, "progress.log"), "");
             yield return Frames(30);
             var arena = PracticeArena.Instance;
             if (arena != null) arena.enabled = false;
@@ -130,6 +151,11 @@ namespace KingLastPiece
                 (ChessMegatron.Pattern.Wheel, "a1", null, true),
                 (ChessMegatron.Pattern.QueenLines, "e3", null, true),
                 (ChessMegatron.Pattern.Storm, "e2", null, true),
+                // Appended so the earlier file numbers stay (the boss is promoted by now): the pawn wall (2 lines, 4 shoves),
+                // the prison (ring 3 → 5×5 smash), the promoted drop (5×5) — M25..M27 (M28 is the wheel's timing below).
+                (ChessMegatron.Pattern.PawnWall, "e3", null, true),
+                (ChessMegatron.Pattern.Prison, "e2", null, true),
+                (ChessMegatron.Pattern.Drop, "b2", null, true),
             };
             log.Append("pattern\tking\tattack\tsquares\twindup_frames\n");
             int n = 10;
@@ -142,10 +168,13 @@ namespace KingLastPiece
                 if (c.phase2 && !boss.Phase2) boss.DebugPhase2();
                 boss.DebugPattern(c.p);
                 string name = $"M{n++}_{c.p}{(c.phase2 ? "_2P" : "")}";
+                Progress("start " + name);
                 bool windupShot = false;
                 int impacts = 0, frames = 0, windupFrames = 0;
                 char prev = boss.StateCode;
-                while (frames++ < 900)
+                float since = Time.realtimeSinceStartup;
+                bool done = false;
+                while (frames++ < 900 && Waiting(since))
                 {
                     char s = boss.StateCode;
                     if (s == 'w') windupFrames++;
@@ -166,12 +195,21 @@ namespace KingLastPiece
                         }
                         else log.Append($"{c.p}\t\t{boss.AttackLabel}\t{Names(boss.DebugSquares)}\t\n");
                     }
-                    if (impacts > 0 && s == 'm') break;
-                    prev = s;
+                    // Read the state afresh: the shots above take frames.
+                    if (impacts > 0 && boss.StateCode == 'm') { done = true; break; }
+                    prev = boss.StateCode;
                     yield return null;
+                }
+                if (!done)
+                {
+                    if (!windupShot) log.Append($"{c.p}{(c.phase2 ? "(2P)" : "")}\t{c.king}\t{boss.AttackLabel}\t-\t");
+                    if (impacts == 0) log.Append("\n");
+                    log.Append($"{name}\tTIMEOUT\tframes={frames}\tstate={boss.StateCode}\tattack={boss.AttackLabel}\timpacts={impacts}\n");
+                    Progress("timeout " + name);
                 }
                 yield return Frames(10);
                 yield return Shot(name + "_c_After.png");
+                FlushLog();
             }
 
             // The wheel's timing: the King (not invincible here) on one square at a time while it leaps to the middle and
@@ -190,7 +228,8 @@ namespace KingLastPiece
                 var hits = new StringBuilder();
                 bool midShot = false;
                 int guard = 0;
-                while (guard++ < 900)
+                float since = Time.realtimeSinceStartup;
+                while (guard++ < 900 && Waiting(since))
                 {
                     if (k == 0 && !midShot && boss.StateCode == 'a' && boss.DebugWheelPending > 0 && boss.DebugWheelPending < 32)
                     {
@@ -213,6 +252,7 @@ namespace KingLastPiece
                 log.Append($"WheelTiming\t{spots[k]}\t{(hits.Length > 0 ? hits.ToString() : "no hit")}\n");
                 player.ResetForWave(Sq("e2"), 0f);
             }
+            FlushLog();
             player.GodMode = true;
 
             // The sit-down's trigger: the King stands under the body; the AI alone must sit down on him after 1.5 s.
@@ -221,12 +261,14 @@ namespace KingLastPiece
             yield return Frames(2);
             boss.DebugHold = false;
             int waited = 0;
-            while (waited++ < 400 && !(boss.CurrentPattern == ChessMegatron.Pattern.Sit && boss.StateCode == 'w')) yield return null;
+            float sitSince = Time.realtimeSinceStartup;
+            while (waited++ < 400 && Waiting(sitSince) && !(boss.CurrentPattern == ChessMegatron.Pattern.Sit && boss.StateCode == 'w')) yield return null;
             log.Append($"SitTrigger\tframes_under={waited}\tstarted={boss.CurrentPattern == ChessMegatron.Pattern.Sit && boss.StateCode == 'w'}\n");
             View(WidePos, WideLook);
             yield return Frames(30);
             yield return Shot("M29_Sit_Trigger.png");
-            while (waited++ < 900 && boss.StateCode != 'm') yield return null;
+            sitSince = Time.realtimeSinceStartup;
+            while (waited++ < 900 && Waiting(sitSince) && boss.StateCode != 'm') yield return null;
             boss.DebugHold = true;
 
             // The promoted crown, close up.
@@ -253,7 +295,8 @@ namespace KingLastPiece
             yield return Shot("M34_Death_2.png");
             log.Append($"Death\tremains={(GameObject.Find("ChessMegatron_Remains") != null)}\n");
 
-            File.WriteAllText(Path.Combine(dir, "megatron.tsv"), log.ToString());
+            FlushLog();
+            Progress("done");
             yield return Frames(5);
             Application.Quit();
         }

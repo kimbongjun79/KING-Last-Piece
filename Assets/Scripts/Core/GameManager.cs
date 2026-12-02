@@ -26,17 +26,47 @@ namespace KingLastPiece
         public static readonly Color DarkSquare = new Color(0.26f, 0.12f, 0.1f);
 
         public static GameManager Instance { get; private set; }
+        /// <summary>Automation's base speed (the balancing bot, lab measurements); 1 in normal play.</summary>
+        public static float SimSpeed = 1f;
+        float BaseSimSpeed => SimSpeed;
 
         public GameState State { get; private set; }
         public bool Paused { get; private set; }
         public PlayerController Player { get; private set; }
         public CameraRig Rig { get; private set; }
         public readonly List<EnemyBase> Enemies = new List<EnemyBase>();
+        internal enum EnemyCountKind { Alive, Pawn, RookOrBishop, EliteMinor, Special, Total }
+        readonly int[] enemyCounts = new int[(int)EnemyCountKind.Total];
+        int enemyCountsFrame = -1;
+        internal void InvalidateEnemyCounts() => enemyCountsFrame = -1;
+
+        internal int EnemyCount(EnemyCountKind kind)
+        {
+            if (enemyCountsFrame != Time.frameCount)
+            {
+                System.Array.Clear(enemyCounts, 0, enemyCounts.Length);
+                foreach (var e in Enemies)
+                {
+                    if (e == null || e.IsDead) continue;
+                    enemyCounts[(int)EnemyCountKind.Alive]++;
+                    if (e.Type == PieceType.Pawn) enemyCounts[(int)EnemyCountKind.Pawn]++;
+                    if (e.Type == PieceType.Rook || e.Type == PieceType.Bishop)
+                        enemyCounts[(int)EnemyCountKind.RookOrBishop]++;
+                    if (!MusouDirector.IsSpecial(e.Type)) continue;
+                    if (e.EliteTier > 0) enemyCounts[(int)EnemyCountKind.EliteMinor]++;
+                    if (!e.IsBoss && !e.IsFormationGimmick) enemyCounts[(int)EnemyCountKind.Special]++;
+                }
+                enemyCountsFrame = Time.frameCount;
+            }
+            return enemyCounts[(int)kind];
+        }
+
+        static readonly System.Predicate<EnemyBase> MissingEnemy = e => e == null;
 
         public int WaveIndex { get; private set; }
         /// <summary>Normal mode: the number of rounds (see <see cref="ClassicRounds"/>).</summary>
         public int WaveCount => ClassicRounds.Count;
-        public string WaveName => ClassicRounds.All[Mathf.Clamp(WaveIndex, 0, ClassicRounds.Count - 1)].name;
+        public string WaveName => ClassicRounds.All[Mathf.Clamp(WaveIndex, 0, ClassicRounds.Count - 1)].Name;
         public string Banner { get; private set; }
         public float BannerTime { get; private set; }
         public float StateTime { get; private set; }
@@ -50,6 +80,9 @@ namespace KingLastPiece
         /// <summary>Endless mode: the round number (1-based; two a minute over the 20-minute run).</summary>
         public int Round => IsEndless && Director != null ? 1 + Mathf.FloorToInt(Director.Minutes * 2f) : WaveIndex + 1;
         public bool IsEndless => CurrentMode == Mode.Endless;
+        /// <summary>The 무쌍 item presentation applies: a 무쌍 run, or the practice item lab on the 무쌍 base (where items
+        /// are tried out). Item visuals gate on this; 무쌍 run rules (director, offers, coins) still use <see cref="IsEndless"/>.</summary>
+        public bool MusouItems => IsEndless || (PracticeArena.Instance != null && PracticeArena.Instance.EndlessBase);
         /// <summary>Round-end items on offer, and the one chosen this time (endless mode).</summary>
         public readonly List<Item> Offers = new List<Item>();
         public readonly List<int> Picked = new List<int>();
@@ -89,6 +122,7 @@ namespace KingLastPiece
         {
             Player.ResetForWave(Player.FlatPos, Player.transform.eulerAngles.y);
             EnterState(GameState.Playing);
+            if (CurrentMode == Mode.Practice) Sfx.Play("BGM_Practice");   // back after the defeat stinger stopped it
         }
 
         public static Vector3 SquareToWorld(string sq)
@@ -160,6 +194,8 @@ namespace KingLastPiece
             State = s;
             StateTime = 0f;
             if (s == GameState.Dead) DeathFocus = 0;
+            // The 무쌍 run is over: its scheduled formation warnings are called off.
+            if (s == GameState.Dead || s == GameState.Victory) Director?.EndRun();
             bool lockCursor = s == GameState.Playing && !Paused;
             Cursor.lockState = lockCursor ? CursorLockMode.Locked : CursorLockMode.None;
             Cursor.visible = !lockCursor;
@@ -193,8 +229,9 @@ namespace KingLastPiece
             Paused = false;
             ResetTime();
 
-            foreach (var e in Enemies) if (e != null) Destroy(e.gameObject);
+            foreach (var e in Enemies) if (e != null) e.Despawn();
             Enemies.Clear();
+            InvalidateEnemyCounts();
             BoardSlots.Clear();
 
             if (IsEndless)
@@ -209,12 +246,15 @@ namespace KingLastPiece
                 Player.ResetForWave(SquareToWorld("e1"), 0f);
                 Rig.Snap();
             }
+            // The next round starts with full health and every flask (the King stays where he finished the last one).
+            else Player.RestoreHealthAndFlasks();
 
             bool boss = SetUpClassicRound(index);
-            ShowBanner(ClassicRounds.All[index].name);
+            ShowBanner(ClassicRounds.All[index].Name);
             Sfx.Play("GAME_RoundStart");
             if (boss) Sfx.Play("GAME_FinalRound");
-            Sfx.Play(boss ? "BGM_Boss" : "BGM_Battle");
+            Sfx.Play(boss ? "BGM_Boss" : "BGM_Hall_Battle");
+            Sfx.Play("AMB_Hall");
             EnterState(GameState.Playing);
         }
 
@@ -253,24 +293,11 @@ namespace KingLastPiece
             {
                 if (reinforcementFired[k]) continue;
                 var r = classicRound.reinforcements[k];
-                bool go = r.when switch
-                {
-                    ClassicRounds.When.Captured => r.piece == index,
-                    ClassicRounds.When.AnyCaptured => true,
-                    _ => AllRoundPiecesCaptured(r.ofType),
-                };
+                bool go = r.when == ClassicRounds.When.AnyCaptured || r.piece == index;
                 if (!go) continue;
                 reinforcementFired[k] = true;
                 pendingReinforcements.Add(r);
             }
-        }
-
-        /// <summary>Every one of the round's own pieces of <paramref name="type"/> is gone.</summary>
-        bool AllRoundPiecesCaptured(PieceType type)
-        {
-            for (int i = 0; i < roundPieces.Count; i++)
-                if (classicRound.pieces[i].type == type && roundPieces[i] != null && !roundPieces[i].IsDead) return false;
-            return true;
         }
 
         /// <summary>Lands the reinforcements the captures called in.</summary>
@@ -293,17 +320,20 @@ namespace KingLastPiece
         /// </summary>
         void StartMusou()
         {
-            Player.Stats = MetaProgress.Apply(PlayerStats.EndlessStart());
+            bool baselineBot = MusouBot.Active && !MusouBot.UseMetaProgress;
+            Player.Stats = baselineBot ? PlayerStats.EndlessStart() : MetaProgress.Apply(PlayerStats.EndlessStart());
             CoinsEarned = 0;
             chestsOpened = 0;
-            RerollsLeft = MetaProgress.RerollsPerRun;
+            RerollsLeft = baselineBot ? 0 : MetaProgress.RerollsPerRun;
             if (BoardSlots.Size != MusouDirector.BoardSize) board.Resize(MusouDirector.BoardSize);
             Player.ResetForWave(BoardSlots.Center(new Vector2Int(BoardSlots.Size / 2, BoardSlots.Size / 2 - 3)), 0f);
             Rig.Snap();
+            Director?.EndRun();
             Director = new MusouDirector(this);
             Director.Begin();
             Sfx.Play("GAME_RoundStart");
             Sfx.Play("BGM_Battle");
+            Sfx.Play("AMB_Classroom");
             EnterState(GameState.Playing);
         }
 
@@ -319,7 +349,7 @@ namespace KingLastPiece
             else if (Director.PendingLevels > 0)
             {
                 Director.PendingLevels--;
-                // Health and stamina back to full (flasks come only from items).
+                // Health and stamina back to full (no maximum health gain; flasks come only from items).
                 Player.OnLevelUp();
                 EnterUpgrade(boss: false);
             }
@@ -364,11 +394,11 @@ namespace KingLastPiece
                 SpawnEmpowered(summons[i].type, summons[i].tier, BoardSlots.Center(free[i]));
         }
 
-        /// <summary>How many cards must be chosen before the confirm button unlocks (one item; two from a boss chest).</summary>
+        /// <summary>How many cards must be chosen before the confirm button unlocks (one item for either reward).</summary>
         public int PicksNeeded => Mathf.Min(bossPick ? Upgrades.BossPicks : Upgrades.Picks, Offers.Count);
-        bool bossPick;   // a boss chest: five items offered, two kept
-        bool keystoneLead;   // this offer leads with a keystone card (the run's first boss chest); a reroll keeps that
-        int chestsOpened;   // boss chests this run (the first one leads with a keystone card)
+        bool bossPick;   // a boss chest: five items offered, one kept
+        bool keystoneLead;   // the first chest offers a core for an unfilled attack button
+        int chestsOpened;   // boss chests this run
         public bool CanConfirmUpgrades => State == GameState.Upgrade && upgradeDoneAt < 0f && Picked.Count == PicksNeeded;
         /// <summary>The cursor index of the confirm button (after the cards).</summary>
         public int ConfirmSlot => Offers.Count;
@@ -378,7 +408,7 @@ namespace KingLastPiece
         /// <summary>무쌍: item-card rerolls left this run (킹 강화 ▸ 리롤 gives 0–3 at the start).</summary>
         public int RerollsLeft { get; private set; }
         /// <summary>The reroll button is shown (the run started with rerolls).</summary>
-        public bool ShowsReroll => IsEndless && MetaProgress.RerollsPerRun > 0;
+        public bool ShowsReroll => IsEndless && (!MusouBot.Active || MusouBot.UseMetaProgress) && MetaProgress.RerollsPerRun > 0;
         public bool CanReroll => State == GameState.Upgrade && upgradeDoneAt < 0f && RerollsLeft > 0;
 
         /// <summary>Spends a reroll: the offer is drawn again (same size and kind), the choice cleared.</summary>
@@ -423,6 +453,7 @@ namespace KingLastPiece
         void EnterUpgrade(bool boss)
         {
             bossPick = boss;
+            Sfx.Play("UI_LevelUp");
             keystoneLead = boss && chestsOpened == 0;
             RollOffers();
             if (boss) chestsOpened++;
@@ -483,7 +514,18 @@ namespace KingLastPiece
             T e;
             Transform model;
             var prefab = FindPiecePrefab<T>();
-            if (prefab != null)
+            // 무쌍: the common pieces' models are reused (PieceModelPool); the piece itself is always made afresh.
+            bool pooled = IsEndless && PieceModelPool.Pools(typeof(T));
+            var reused = pooled ? PieceModelPool.Take(typeof(T), modelType) : null;
+            if (reused != null)
+            {
+                var go = new GameObject(prefab != null ? prefab.name : typeof(T).Name);
+                go.transform.SetPositionAndRotation(at, facing);
+                e = go.AddComponent<T>();
+                model = reused.model;
+                model.SetParent(go.transform, false);
+            }
+            else if (prefab != null)
             {
                 // Baked prefab: the enemy component plus its model (first child).
                 e = Instantiate(prefab, at, facing).GetComponent<T>();
@@ -497,8 +539,10 @@ namespace KingLastPiece
                 e = go.AddComponent<T>();
                 model = PieceFactory.BuildEnemy(modelType, go.transform);
             }
+            if (pooled) e.PooledModel = reused ?? PieceModelPool.Track(typeof(T), modelType, model);
             e.Setup(modelType, model);
             Enemies.Add(e);
+            InvalidateEnemyCounts();
             return e;
         }
 
@@ -516,9 +560,30 @@ namespace KingLastPiece
 
         public void ClearEnemies()
         {
-            foreach (var e in Enemies) if (e != null) Destroy(e.gameObject);
+            foreach (var e in Enemies) if (e != null) e.Despawn();
             Enemies.Clear();
+            InvalidateEnemyCounts();
             BoardSlots.Clear();
+        }
+
+        /// <summary>
+        /// Every piece but <paramref name="keep"/> leaves the board at once (no kill, no reward), each in a burst of dust.
+        /// The 체스메가트론's entrance clears the board for the duel.
+        /// </summary>
+        public void VanishEnemies(EnemyBase keep)
+        {
+            for (int i = Enemies.Count - 1; i >= 0; i--)
+                if (Enemies[i] != keep) VanishEnemy(Enemies[i]);
+        }
+
+        /// <summary>One piece leaves the board at once (no kill, no reward) in a burst of dust.</summary>
+        public void VanishEnemy(EnemyBase e)
+        {
+            Enemies.Remove(e);
+            InvalidateEnemyCounts();
+            if (e == null) return;
+            Vfx.Dust(e.FlatPos, 0.8f);
+            e.Despawn();
         }
 
         public int DamageEvents { get; private set; }
@@ -534,6 +599,7 @@ namespace KingLastPiece
 
         public void ReportKill(EnemyBase e)
         {
+            InvalidateEnemyCounts();
             Record.kills++;
             if (e.EliteTier > 0) Record.darkKills++;
             if (CurrentMode == Mode.Game) OnRoundPieceCaptured(e);   // a round's reinforcements may be waiting on this capture
@@ -580,6 +646,7 @@ namespace KingLastPiece
         {
             Deaths++;
             Sfx.Play("GAME_Defeat");
+            if (UsesRounds) Sfx.Play("BGM_Results");   // the sound player starts it when the stinger ends
             ResetTime();
             // An endless run ends here: coins for it, and keep it if it's the best yet.
             if (IsEndless && Director != null) FinishMusou(false);
@@ -593,11 +660,17 @@ namespace KingLastPiece
         /// <summary>무쌍: coins earned by the run that just ended (death or clear; see <see cref="MetaProgress.AwardRun"/>).</summary>
         public int CoinsEarned { get; private set; }
 
-        /// <summary>무쌍 run over (fallen, or the 체스메가트론 taken): the coins and the best record.</summary>
-        void FinishMusou(bool cleared)
+        /// <summary>무쌍: the run was left from the pause menu (the results screen says so; no best record).</summary>
+        public bool Retreated { get; private set; }
+
+        /// <summary>무쌍 run over (fallen, the 체스메가트론 taken, or left mid-run): the coins and the best record.</summary>
+        void FinishMusou(bool cleared, bool retreat = false)
         {
-            CoinsEarned = MetaProgress.AwardRun(Director.Elapsed, Record.kills);
-            NewBest = BestRecord.Submit(Director.Elapsed, Director.Level, Record.damageDealt, Record.kills, cleared);
+            Retreated = retreat;
+            // Automated balance runs must never award coins or overwrite the player's best record.
+            if (MusouBot.Active) { CoinsEarned = 0; NewBest = false; return; }
+            CoinsEarned = MetaProgress.AwardRun(Director.Elapsed, Record.kills, Director.QueensDefeated, cleared);
+            NewBest = !retreat && BestRecord.Submit(Director.Elapsed, Director.Level, Record.damageDealt, Record.kills, cleared);
         }
 
         /// <summary>
@@ -633,22 +706,17 @@ namespace KingLastPiece
             }
         }
 
-        int AliveCount()
-        {
-            int n = 0;
-            foreach (var e in Enemies) if (e != null && !e.IsDead) n++;
-            return n;
-        }
+        int AliveCount() => EnemyCount(EnemyCountKind.Alive);
 
         void Update()
         {
-            Enemies.RemoveAll(e => e == null);
+            if (Enemies.RemoveAll(MissingEnemy) > 0) InvalidateEnemyCounts();
             if (Player != null) BoardSlots.UpdateKing(Player.FlatPos);
             if (!musicStarted)
             {
                 // First frame (listeners are attached by now): ambience and the opening music.
                 musicStarted = true;
-                Sfx.Play("AMB_Hall");
+                Sfx.Play(IsEndless ? "AMB_Classroom" : "AMB_Hall");   // 무쌍 (its title too): the sunset classroom
                 if (CurrentMode == Mode.Practice) Sfx.Play("BGM_Practice");
                 else if (State == GameState.Title) Sfx.Play("BGM_Title");
             }
@@ -685,6 +753,7 @@ namespace KingLastPiece
                             ResetTime();
                             EnterState(GameState.Victory);
                             Sfx.Play("GAME_Victory");
+                            Sfx.Play("BGM_Results");
                             break;
                         }
                         CheckMusouRewards();
@@ -696,15 +765,16 @@ namespace KingLastPiece
                         if (!IsEndless && WaveIndex >= ClassicRounds.Count - 1)
                         {
                             // The normal mode won: keep the clear if it's the best yet (fewest deaths, then fastest).
-                            NewBest = NormalRecord.Submit(Deaths, RunTime);
+                            NewBest = !MusouBot.Active && NormalRecord.Submit(Deaths, RunTime);
                             EnterState(GameState.Victory);
                             Sfx.Play("GAME_Victory");
+                            Sfx.Play("BGM_Results");
                         }
                         else
                         {
                             Player.Rest();
                             returnedToStart = false;
-                            ShowBanner("기물 포획");
+                            ShowBanner(Loc.T("기물 포획", "Piece Captured"));
                             Sfx.Play("GAME_RoundClear");
                             EnterState(GameState.WaveClear);
                         }
@@ -776,7 +846,8 @@ namespace KingLastPiece
                 if (State == GameState.Title && (titleChoice == 1) != IsEndless && !switchingTitle)
                 {
                     switchingTitle = true;
-                    UnityEngine.SceneManagement.SceneManager.LoadScene(titleChoice == 1 ? EndlessScene : NormalScene);
+                    // Slides sideways to it: 무쌍 comes in from the right, the normal mode from the left.
+                    TitleSlide.Go(titleChoice == 1 ? EndlessScene : NormalScene, titleChoice == 1 ? 1 : -1);
                 }
             }
         }
@@ -878,7 +949,14 @@ namespace KingLastPiece
             if (CurrentMode != Mode.Game || State != GameState.Dead || StateTime <= 1.8f) return;
             Sfx.Play("UI_Confirm");
             if (button == 0) StartWave(WaveIndex);
-            else EnterState(GameState.RecordEntry);
+            else EnterRecordEntry();
+        }
+
+        /// <summary>Normal mode, an unfinished run ends: the run record screen (new best: its round and captures beat the last).</summary>
+        void EnterRecordEntry()
+        {
+            NewBest = !MusouBot.Active && NormalRecord.SubmitChallenge(WaveIndex + 1, Record.kills);
+            EnterState(GameState.RecordEntry);
         }
 
         /// <summary>True while the finished run is on its way to the online ranking.</summary>
@@ -895,7 +973,7 @@ namespace KingLastPiece
         /// </summary>
         public async void SubmitRun(string nickname)
         {
-            if (Submitting || !CanSubmitRun) return;
+            if (MusouBot.Active || Submitting || !CanSubmitRun) return;
             Submitting = true;
             nickname = OnlineBoard.Sanitize(nickname);
             if (nickname.Length > 0) OnlineBoard.SavedName = nickname;
@@ -927,11 +1005,34 @@ namespace KingLastPiece
             BackToTitle();
         }
 
-        /// <summary>Pause ▸ 메인 메뉴: abandons the run (nothing is recorded) and reloads this scene's title.</summary>
+        /// <summary>
+        /// Pause ▸ 메인 메뉴. 무쌍: the run is settled like a fall (coins for the time, captures and bosses so far) and the
+        /// results screen shows, then its confirm goes to the title; elsewhere the run is abandoned and the title reloads.
+        /// </summary>
         public void QuitToTitle()
         {
             if (!UsesRounds && !IsTutorial) return;
             Paused = false;
+            if (IsEndless && Director != null && !Director.RunEnded && State != GameState.Dead && State != GameState.Victory)
+            {
+                ResetTime();
+                Sfx.Play("UI_Back");
+                Sfx.Play("BGM_Results");
+                FinishMusou(false, retreat: true);
+                EnterState(GameState.Dead);
+                return;
+            }
+            // Normal mode: a run that went further than the best so far is written down before leaving.
+            if (CurrentMode == Mode.Game && !IsTutorial && !IsEndless &&
+                (State == GameState.Playing || State == GameState.WaveClear || State == GameState.Upgrade) &&
+                !MusouBot.Active && NormalRecord.SubmitChallenge(WaveIndex + 1, Record.kills))
+            {
+                ResetTime();
+                Sfx.Play("UI_Back");
+                NewBest = true;
+                EnterState(GameState.RecordEntry);
+                return;
+            }
             Time.timeScale = 1f;
             Sfx.Play("UI_Back");
             StartMode = Mode.Game;
@@ -990,7 +1091,7 @@ namespace KingLastPiece
             {
                 if (Paused) return 0f;
                 if (!SlowMoActive) return Time.deltaTime;
-                return RealDelta * (hitStopTimer > 0f ? HitStopScale : 1f);
+                return RealDelta * BaseSimSpeed * (hitStopTimer > 0f ? HitStopScale : 1f);
             }
         }
 
@@ -1062,6 +1163,7 @@ namespace KingLastPiece
         {
             CancelPerfectDodgeSlowMo();
             if (slowTimer > 0f) Sfx.Play("PL_SlowMo_End");
+            Sfx.Stop("PL_SlowMo_Loop");
             slowTimer = 0f;
             ApplyTimeScale();
         }
@@ -1070,13 +1172,14 @@ namespace KingLastPiece
         {
             CancelPerfectDodgeSlowMo();
             hitStopTimer = slowTimer = 0f;
+            Sfx.Stop("PL_SlowMo_Loop");
             ApplyTimeScale();
         }
 
         void TickTime()
         {
             if (Paused) return;
-            float dt = RealDelta;
+            float dt = RealDelta * BaseSimSpeed;
             if (hitStopTimer > 0f) hitStopTimer -= dt;
             if (slowTimer > 0f)
             {
@@ -1085,6 +1188,7 @@ namespace KingLastPiece
                 {
                     CancelPerfectDodgeSlowMo();
                     Sfx.Play("PL_SlowMo_End");
+                    Sfx.Stop("PL_SlowMo_Loop");
                 }
             }
             ApplyTimeScale();
@@ -1094,11 +1198,81 @@ namespace KingLastPiece
         {
             // Paused, or a 무쌍 level-up choice on screen: the battle stands still.
             if (Paused || (State == GameState.Upgrade && IsEndless)) { Time.timeScale = 0f; return; }
-            Time.timeScale = (hitStopTimer > 0f ? HitStopScale : 1f) * (slowTimer > 0f ? slowScale : 1f);
+            Time.timeScale = BaseSimSpeed * (hitStopTimer > 0f ? HitStopScale : 1f) * (slowTimer > 0f ? slowScale : 1f);
+        }
+
+        // Reused snapshots avoid thousands of native Transform/property reads per crowded frame.
+        struct CollisionBody
+        {
+            public Transform transform;
+            public Vector3 position;
+            public float radius;
+            public bool boss, moved;
+            /// <summary>A gimmick rook (<see cref="EnemyBase.ImmovableByPlayer"/>): never pushed, the other body gives way.</summary>
+            public bool fixedBody;
+        }
+        CollisionBody[] collisionBodies = new CollisionBody[MusouDirector.MaxAlive];
+
+        void ResolveMusouCollisions()
+        {
+            int count = 0;
+            foreach (var e in Enemies)
+            {
+                if (e == null || e.IgnoresCollision) continue;
+                if (count == collisionBodies.Length) System.Array.Resize(ref collisionBodies, count * 2);
+                var t = e.transform;
+                collisionBodies[count++] = new CollisionBody
+                {
+                    transform = t, position = t.position, radius = e.Radius, boss = e.IsBoss, fixedBody = e.ImmovableByPlayer,
+                };
+            }
+            var playerTransform = Player.transform;
+            Vector3 playerPosition = playerTransform.position;
+            bool pushPlayer = !Player.IsDead && !Player.PassesThroughPieces, playerMoved = false;
+            float playerRadius = Player.Radius;
+            // Keep the original pair order and update both snapshots immediately: chain pushes are unchanged.
+            for (int i = 0; i < count; i++)
+            {
+                ref var a = ref collisionBodies[i];
+                for (int j = i + 1; j < count; j++)
+                {
+                    ref var b = ref collisionBodies[j];
+                    // A gimmick rook (ImmovableByPlayer) is a wall: whatever runs into it gives way, it doesn't.
+                    float share = a.fixedBody ? (b.fixedBody ? 0.5f : 0f) : b.fixedBody ? 1f : a.boss ? 0.1f : b.boss ? 0.9f : 0.5f;
+                    if (!Separate(ref a.position, ref b.position, a.radius + b.radius, share)) continue;
+                    a.moved = b.moved = true;
+                }
+                if (pushPlayer && Separate(ref playerPosition, ref a.position, playerRadius + a.radius, a.fixedBody ? 1f : a.boss ? 0.9f : 0.6f))
+                {
+                    playerMoved = true;
+                    a.moved = true;
+                }
+            }
+            for (int i = 0; i < count; i++)
+            {
+                if (collisionBodies[i].moved) collisionBodies[i].transform.position = collisionBodies[i].position;
+                collisionBodies[i].transform = null;
+            }
+            if (playerMoved) playerTransform.position = playerPosition;
+        }
+
+        static bool Separate(ref Vector3 a, ref Vector3 b, float minDist, float shareA)
+        {
+            Vector3 d = a - b;
+            d.y = 0f;
+            float squared = d.sqrMagnitude;
+            if (squared >= minDist * minDist) return false;
+            float dist = Mathf.Sqrt(squared);
+            Vector3 n = dist > 0.001f ? d / dist : Vector3.right;
+            float overlap = minDist - dist;
+            a += n * (overlap * shareA);
+            b -= n * (overlap * (1f - shareA));
+            return true;
         }
 
         void ResolveCollisions()
         {
+            if (IsEndless) { ResolveMusouCollisions(); return; }
             for (int i = 0; i < Enemies.Count; i++)
             {
                 var a = Enemies[i];

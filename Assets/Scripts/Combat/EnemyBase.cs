@@ -30,7 +30,39 @@ namespace KingLastPiece
         public PieceType Type { get; private set; }
         /// <summary>The piece's model (lifts, tilts and flies with it; hit effects follow this).</summary>
         public Transform Visual => model != null ? model : transform;
-        public string DisplayName { get; protected set; } = "Pawn";
+        /// <summary>The piece's name in the chosen language, with its Dark tier (rebuilt only when the language changes).</summary>
+        public string DisplayName
+        {
+            get
+            {
+                if (displayName == null || displayNameVersion != Loc.Version)
+                {
+                    displayName = BuildDisplayName();
+                    displayNameVersion = Loc.Version;
+                }
+                return displayName;
+            }
+        }
+        string nameKo = "Pawn", nameEn = "Pawn", displayName;
+        int displayNameVersion;
+        /// <summary>The Dark mark on the name: 0 none, −1 "다크" alone, n &gt; 0 "다크" with n I's.</summary>
+        int nameDark;
+
+        /// <summary>Sets the piece's base name in both languages (in <see cref="Configure"/>).</summary>
+        protected void SetDisplayName(string ko, string en)
+        {
+            nameKo = ko;
+            nameEn = en;
+            displayName = null;
+        }
+
+        string BuildDisplayName()
+        {
+            if (nameDark == 0) return Loc.T(nameKo, nameEn);
+            if (Loc.En) return nameDark > 0 ? $"{nameEn}  ·  Dark {new string('I', nameDark)}" : $"{nameEn}  ·  Dark";
+            return nameDark > 0 ? $"{nameKo}  ·  다크 {new string('I', nameDark)}" : $"{nameKo}  ·  다크";
+        }
+
         public bool IsBoss { get; protected set; }
         public float LastHitTime { get; private set; } = -100f;
         public bool Targetable => state != EState.Spawning && !IsDead && !OffBoard;
@@ -61,7 +93,8 @@ namespace KingLastPiece
                 {
                     float reach = Vector3.Dot(Player.FlatPos - atkStart, plan.dir) - plan.radius - Player.Radius;
                     float e = Mathf.Clamp01(reach / Mathf.Max(0.01f, plan.length));
-                    float p = plan.kind == AtkKind.Lunge ? 1f - Mathf.Sqrt(1f - e) : e;
+                    // A lunge eases in and out (smoothstep): the inverse gives the moment it reaches the King.
+                    float p = plan.kind == AtkKind.Lunge ? 0.5f - Mathf.Sin(Mathf.Asin(1f - 2f * e) / 3f) : e;
                     hitAt = p * plan.active;
                 }
                 return untilRelease + Mathf.Max(0f, hitAt - sinceRelease);
@@ -121,6 +154,89 @@ namespace KingLastPiece
 
         protected EState state;
         protected float stateTime, cooldown;
+        /// <summary>Only Endless non-boss pieces get longer pauses; movement and active hit timing stay unchanged.</summary>
+        bool EndlessNonBoss => Game != null && Game.IsEndless && !IsBoss;
+        float AttackCooldownMultiplier => EndlessNonBoss ? 1.4f : Game != null && !Game.IsEndless ? NormalCooldown(Type) * NormalCrowdCooldown * (EliteTier > 0 ? NormalDarkCooldown : 1f) : 1f;
+        /// <summary>Normal mode: Dark pieces (chains, slams, escapes) rest this much longer still [제안 - 개발 기본값].</summary>
+        const float NormalDarkCooldown = 1.1f;
+        /// <summary>
+        /// Normal mode: every piece rests longer between attacks so the King gets breathing room, each kind by its own
+        /// share so their rhythms drift apart instead of lining up [제안 - 개발 기본값].
+        /// </summary>
+        static float NormalCooldown(PieceType t) => t switch
+        {
+            PieceType.Pawn => 1.15f,
+            PieceType.Knight => 1.25f,
+            PieceType.Bishop => 1.30f,
+            PieceType.Rook => 1.35f,
+            PieceType.Queen => 1.25f,
+            _ => 1f,
+        };
+        /// <summary>
+        /// Normal mode: with more pieces on the board each one waits longer (+25% per other living piece, at most +50%),
+        /// so the rounds with three pieces leave about as many openings as the ones with two [제안 - 개발 기본값].
+        /// </summary>
+        float NormalCrowdCooldown => IsBoss ? 1f : 1f + 0.25f * Mathf.Clamp(Game.EnemyCount(GameManager.EnemyCountKind.Alive) - 1, 0, 2);
+        float ChargeRepeatMultiplier => EndlessNonBoss ? 2.2f : 1f;
+        bool formationMotion;
+        float formationHitAt, formationDamage;
+        public bool IsFormationGimmick { get; private set; }
+        /// <summary>Not moved by anything the King does (blows, item pushes and pulls, launches, grabs): the gimmick rooks
+        /// of the moving 무쌍 patterns. Their own formation motion and the piece-vs-piece separation still move them.</summary>
+        public bool ImmovableByPlayer => IsFormationGimmick;
+
+        /// <summary>Gimmick rooks (the moving 무쌍 patterns): pawn rewards, cap-exempt; blows don't release them, and they
+        /// crumble when their pattern ends (<see cref="MusouPatterns"/>).</summary>
+        public void ConfigureFormationGimmick(float contactDamage)
+        {
+            if (!EndlessNonBoss || Type != PieceType.Rook) return;
+            IsFormationGimmick = true;
+            Game?.InvalidateEnemyCounts();
+            // A pawn's health × GimmickHealth: the rooks' own 무쌍 health bonus (MusouDirector.TypeHealth) is taken back out.
+            ScaleHealth(Balance.D.pawn.health * MusouPatterns.Tempo.GimmickHealth /
+                        (Balance.D.rook.health * MusouDirector.TypeHealth(PieceType.Rook)));
+            Grow(MusouPatterns.Tempo.GimmickSize);
+            formationDamage = contactDamage;
+        }
+
+        /// <summary>Temporarily lets an Endless formation steer this piece without starting attacks.</summary>
+        public bool BeginFormationMotion()
+        {
+            if (!MusouEnemyTuning.Enabled || (Type != PieceType.Pawn && !IsFormationGimmick) || IsDead ||
+                (state != EState.Spawning && state != EState.Move)) return false;
+            formationMotion = true;
+            formationHitAt = 0f;
+            readyFrame = -10;
+            return true;
+        }
+
+        /// <summary>Returns false once hit or released; spawning and hit reactions keep their own motion.</summary>
+        public bool MoveFormation(Vector3 target, float speed, float dt)
+        {
+            if (!formationMotion || !MusouEnemyTuning.Enabled || IsDead) return false;
+            if (state == EState.Move && !IsVulnerable && Time.time >= hitFreezeUntil)
+            {
+                MoveTowards(ClampPoint(target), speed, dt);
+                if (IsFormationGimmick)
+                {
+                    // No wind-up glow on the gimmick rooks (their slow push reads by itself).
+                    float reach = Radius + Player.Radius + MusouPatterns.Tempo.ContactTolerance;
+                    if (!Player.IsDead && Time.time >= formationHitAt && (Player.FlatPos - FlatPos).sqrMagnitude <= reach * reach)
+                    {
+                        // The normal damage pipeline handles dodge windows and shoves away from this piece.
+                        if (Player.TakeHitFrom(this, formationDamage, MusouPatterns.Tempo.ContactPoise))
+                            formationHitAt = Time.time + MusouPatterns.Tempo.ContactRepeat;
+                    }
+                }
+            }
+            return true;
+        }
+
+        public void EndFormationMotion()
+        {
+            if (formationMotion) SetGlow(Color.black);
+            formationMotion = false;
+        }
         protected float moveSpeed = 2.5f, maxPoise = 25f, poise, staggerDuration = 1.1f;
         protected bool hyperArmor;
         /// <summary>How far a blow pushes the piece back while it walks (a colossus doesn't budge).</summary>
@@ -132,6 +248,7 @@ namespace KingLastPiece
         protected float ModelLift { set => modelY = Mathf.Max(modelY, value); }
 
         Transform model;
+        readonly System.Collections.Generic.List<Renderer> modelRenderers = new System.Collections.Generic.List<Renderer>();
         Vector3 modelBaseScale;
         Telegraph telegraph;
         Vector3 atkStart;
@@ -165,6 +282,7 @@ namespace KingLastPiece
             Type = type;
             model = modelRoot;
             Configure();
+            model.GetComponentsInChildren(modelRenderers);
             // The normal mode sizes the pieces against the King (who keeps his size): model and body, before anything
             // measures them. A height ratio to the King when the piece has one, else a plain multiplier.
             float pieceScale = Game != null && Game.CurrentMode == GameManager.Mode.Game && ScalesWithBoard ? NormalModeScale() : 1f;
@@ -180,11 +298,10 @@ namespace KingLastPiece
                 stagger.TwoStage = TwoStage;
             }
             modelBaseScale = model.localScale;
-            var rends = model.GetComponentsInChildren<Renderer>();
-            if (rends.Length > 0)
+            if (modelRenderers.Count > 0)
             {
-                var b = rends[0].bounds;
-                foreach (var r in rends) b.Encapsulate(r.bounds);
+                var b = modelRenderers[0].bounds;
+                foreach (var r in modelRenderers) b.Encapsulate(r.bounds);
                 modelHeight = b.size.y;
                 baseRadius = Mathf.Max(0.15f, Mathf.Min(b.extents.x, b.extents.z) * 0.85f);
             }
@@ -205,10 +322,9 @@ namespace KingLastPiece
         {
             float ratio = NormalModeKingRatio;
             if (ratio <= 0f) return NormalModeMultiplier;
-            var rends = model.GetComponentsInChildren<Renderer>();
-            if (rends.Length == 0) return 1f;
-            var b = rends[0].bounds;
-            foreach (var r in rends) b.Encapsulate(r.bounds);
+            if (modelRenderers.Count == 0) return 1f;
+            var b = modelRenderers[0].bounds;
+            foreach (var r in modelRenderers) b.Encapsulate(r.bounds);
             return b.size.y > 0.01f ? ratio * PieceFactory.KingHeight / b.size.y : 1f;
         }
 
@@ -272,6 +388,17 @@ namespace KingLastPiece
             ordinaryPostureSpent += allowed;
             return allowed;
         }
+
+        /// <summary>
+        /// 무쌍 bosses: every blow's damage also drains this many times its share of the maximum health from the posture
+        /// (share of the maximum posture) [제안 - 개발 기본값]. The bosses' health grows with the run and the King's damage
+        /// with his build, while their posture and his stagger don't: without this the health ran out before the posture.
+        /// At 3 the posture is spent by the time a third of the health is gone (sooner with the blows' own stagger).
+        /// </summary>
+        public const float MusouBossPostureLead = 3f;
+
+        float LinkedPosture(float damage) =>
+            MusouBoss && damage > 0f ? damage / Mathf.Max(1f, MaxHealth) * maxPoise * MusouBossPostureLead : 0f;
         public bool IsAirborne => state == EState.Airborne;
         public float AirHeight => state == EState.Airborne ? Mathf.Max(0f, airHeight) : 0f;
         /// <summary>One-letter state code for lab timelines.</summary>
@@ -313,6 +440,9 @@ namespace KingLastPiece
             Health = MaxHealth;
         }
 
+        /// <summary>무쌍 bosses: their blows ×<paramref name="mult"/> on top of their strength (set when they come on the board).</summary>
+        public void ScaleDamage(float mult) => damageMult *= Mathf.Max(0f, mult);
+
         /// <summary>
         /// Makes this piece an empowered piece of the given tier (0 leaves it normal), with the 무쌍 mode's strength of
         /// the time on top: <paramref name="healthMult"/>, <paramref name="damageMult"/> and <paramref name="sizeMult"/>
@@ -324,6 +454,7 @@ namespace KingLastPiece
             // There is one Dark queen: tier II (her full set of attacks) wherever she is called.
             if (Type == PieceType.Queen && t > 0) t = MaxEliteTier;
             EliteTier = t;
+            Game?.InvalidateEnemyCounts();
             MaxHealth *= EliteHealth[t] * healthMult;
             Health = MaxHealth;
             this.damageMult = EliteDamage[t] * damageMult;
@@ -345,10 +476,9 @@ namespace KingLastPiece
             if (t == 0) return;
             // The normal mode and the training ground have one Dark piece, and the queen has one everywhere; the 무쌍 mode
             // keeps the two tiers of the other pieces.
-            DisplayName = Game != null && Game.CurrentMode == GameManager.Mode.Endless && Type != PieceType.Queen
-                ? $"{DisplayName}  ·  다크 {new string('I', t)}"
-                : $"{DisplayName}  ·  다크";
-            aura = EliteAura.Attach(model, Type);
+            nameDark = Game != null && Game.CurrentMode == GameManager.Mode.Endless && Type != PieceType.Queen ? t : -1;
+            displayName = null;
+            aura = EliteAura.Attach(model, Type, reusable: PooledModel != null);
         }
 
         /// <summary>Scales the piece: model, body radius and the measurements used for tilting and bars.</summary>
@@ -460,11 +590,16 @@ namespace KingLastPiece
         /// </summary>
         protected void PhantomCharges(Vector2Int[] from, Vector3 dir, float windup, float speed, float damage, float poise, float radius)
         {
+            windup *= MusouEnemyTuning.WarningMultiplier(this);
+            if (MusouEnemyTuning.Enabled) radius *= MusouEnemyTuning.HitAreaMultiplier;
+            bool shortDash = MusouEnemyTuning.ShortDash(this);
+            if (shortDash) speed *= MusouEnemyTuning.DashSpeedMultiplier;
             foreach (var s in from)
             {
                 if (!BoardSlots.OnBoard(s)) continue;
                 Vector3 start = BoardSlots.Center(s);
                 float length = DistanceToEdge(start, dir);
+                if (MusouEnemyTuning.ShortReach(this)) length = ReachToward(start, dir, length);
                 if (length < 0.5f) continue;
                 PhantomCharge.Spawn(this, model, start, dir, length, windup * tempo, speed, damage * damageMult, poise, radius);
             }
@@ -486,12 +621,28 @@ namespace KingLastPiece
                 kind = AtkKind.Dash, dir = dir, windup = windup, recover = recover,
                 length = 0.01f, speed = speed, damage = 0f, poise = 0f, radius = 0f,
             });
+            if (MusouEnemyTuning.Enabled) radius *= MusouEnemyTuning.HitAreaMultiplier;
+            if (MusouEnemyTuning.ShortDash(this)) speed *= MusouEnemyTuning.DashSpeedMultiplier;
             float reach = Player != null ? Vector3.Dot(Player.FlatPos - atkStart, plan.dir) : 0f;
             plan.active = Mathf.Max(0.12f, reach / Mathf.Max(1f, speed));
             ClearTelegraph();
             float length = DistanceToEdge(atkStart, plan.dir);
+            if (MusouEnemyTuning.ShortReach(this)) length = ReachToward(atkStart, plan.dir, length);
             telegraph = Telegraph.Line(atkStart, plan.dir, length + radius, radius * 2f, plan.windup);
             telegraph.Tint(FeintTint, FeintTintAmount);
+        }
+
+        /// <summary>
+        /// How far a rook's or bishop's charge (or its phantom's) from <paramref name="start"/> runs: <see
+        /// cref="MusouEnemyTuning.DashDistanceMultiplier"/> of the way to the board's edge, but always past the King's
+        /// position along it by <see cref="MusouEnemyTuning.ChargeOvershootSquares"/> squares (a King standing still is
+        /// never short of its reach), and never off the board (<paramref name="edge"/>).
+        /// </summary>
+        float ReachToward(Vector3 start, Vector3 dir, float edge)
+        {
+            float toKing = Player != null ? Vector3.Dot(Player.FlatPos - start, dir) : 0f;
+            float pastKing = toKing + MusouEnemyTuning.ChargeOvershootSquares * SquareStep(dir);
+            return Mathf.Min(edge, Mathf.Max(edge * MusouEnemyTuning.DashDistanceMultiplier, pastKing));
         }
 
         /// <summary>
@@ -516,13 +667,22 @@ namespace KingLastPiece
         // (perfectly too); its last charge may be a feint instead (the usual warning, faintly violet, while phantoms charge
         // the lines either side). After a chain the piece stands still for a while: the long opening.
 
-        protected const float ChainFeintChance = 0.3f, ChainWindup = 0.55f;
+        protected const float ChainFeintChance = 0.3f;
+        // Passed to both the real charge and its phantom feint, so their warnings stay synchronized.
+        protected float ChainWindup => 0.55f * ChargeRepeatMultiplier;
         int chainLeft;
         bool chaining;
-        float chainRest, chainRestUntil;
+        float chainRest, chainRestUntil, chainReadyAt;
 
+        /// <summary>
+        /// Seconds from one Dark chain's start to the next (normal mode and the training ground; 무쌍 keeps chaining every
+        /// turn); the turns between are single attacks, the ones a joint strike can take. [제안 - 개발 기본값]
+        /// </summary>
+        protected const float ChainCooldown = 12f;
         /// <summary>Spent after a chain: the piece stands still.</summary>
         protected bool ChainResting => Time.time < chainRestUntil;
+        /// <summary>A Dark chain may start this turn (else the turn is a single attack).</summary>
+        protected bool ChainReady => Game.IsEndless || Time.time >= chainReadyAt;
         /// <summary>The coming chain step is the last one (the one that may be a feint).</summary>
         protected bool ChainLastStep => chainLeft == 0;
         bool ChainGoesOn => chaining && chainLeft > 0;
@@ -530,8 +690,11 @@ namespace KingLastPiece
         /// <summary>Starts a chain of <paramref name="charges"/> charges (call before its first step); after it the piece stands still <paramref name="rest"/> seconds.</summary>
         protected void BeginChain(int charges, float rest)
         {
+            if (MusouEnemyTuning.ShortDash(this))
+                charges = Mathf.Max(1, charges - MusouEnemyTuning.ChainReduction);
             chaining = true;
             chainRest = rest;
+            if (!Game.IsEndless) chainReadyAt = Time.time + ChainCooldown;
             chainLeft = Mathf.Max(0, charges - 1);
         }
 
@@ -561,7 +724,7 @@ namespace KingLastPiece
         /// <summary>From <see cref="OnAttackFinished"/>: the next step follows at once.</summary>
         protected void ChainAttackFinished()
         {
-            if (ChainGoesOn) CutRecovery(0.15f);
+            if (ChainGoesOn) CutRecovery(0.15f * ChargeRepeatMultiplier);
         }
 
         /// <summary>From <see cref="ContinueCombo"/>: true when the chain goes on (start its next step); false when it ends (the rest begins).</summary>
@@ -578,8 +741,8 @@ namespace KingLastPiece
         }
 
         /// <summary>
-        /// Scales a piece's own clock (moves, wind-ups, attacks, cooldowns; 1 = normal), e.g. the King's Bullet Time slowing
-        /// the pieces around him. Null: every piece runs at normal speed.
+        /// Scales a piece's own clock (moves, wind-ups, attacks, cooldowns; 1 = normal), e.g. Overdrive slowing
+        /// the pieces around the King. Null: every piece runs at normal speed.
         /// </summary>
         public static System.Func<EnemyBase, float> TimeScaleHook;
 
@@ -591,8 +754,17 @@ namespace KingLastPiece
             if (state == EState.Dead) { AnimateDeath(); return; }
             if (state == EState.Spawning) { AnimateSpawn(); return; }
             if (Game == null || Game.State != GameManager.GameState.Playing || Player == null) return;
+            if (Time.time < hitFreezeUntil)
+            {
+                // Struck: the piece alone holds still and shudders along the blow; its reaction plays out afterwards.
+                float left = (hitFreezeUntil - Time.time) / Mathf.Max(0.01f, hitFreezeLength);
+                float shudder = Mathf.Sin(Time.time * 95f) * 0.06f * left;
+                model.localPosition = hitFreezeBase + hitFreezeDir * shudder;
+                stateTime -= dt;   // its wind-ups and attacks wait out the freeze
+                return;
+            }
 
-            cooldown -= dt;
+            cooldown -= dt / AttackCooldownMultiplier;
             if (EliteTier > 0) Read.Tick(dt, LastHitTime);
             // The King rolling while this piece winds up or strikes.
             bool kingDodging = Player.IsDodging;
@@ -637,11 +809,12 @@ namespace KingLastPiece
                     ? sb.postureFastPercentPerSecond
                     : sb.postureRegenPercentPerSecond * Balance.BossRegenMultiplier(Health / Mathf.Max(1f, MaxHealth))));
             }
+            if (vulnerableLoop && !IsExposed && !IsStunned) StopVulnerableLoop();   // the daze is over
 
             switch (state)
             {
                 // Guard broken: no attacks, no moving — it stands there dazed until the gauge recovers.
-                case EState.Move: if (!IsVulnerable) Think(dt); break;
+                case EState.Move: if (!IsVulnerable && !formationMotion) Think(dt); break;
                 case EState.Windup: UpdateWindup(); break;
                 case EState.Attack: UpdateAttack(); break;
                 case EState.Recover:
@@ -660,7 +833,7 @@ namespace KingLastPiece
                     UpdateLaunched(dt);
                     break;
                 case EState.Stagger:
-                    transform.position += flinchPush * dt;
+                    if (!ImmovableByPlayer) transform.position += flinchPush * dt;
                     flinchPush = Vector3.Lerp(flinchPush, Vector3.zero, 1f - Mathf.Exp(-10f * dt));
                     modelTilt = FallTilt(20f * Mathf.Sin(Mathf.Clamp01(stateTime / currentStagger) * Mathf.PI));
                     if (stateTime >= currentStagger)
@@ -752,6 +925,43 @@ namespace KingLastPiece
             }
         }
 
+        // ---------------------------------------------------------------- joint strike (JointStrike)
+
+        /// <summary>Can join a joint strike now: idle, in place for its single attack, its own turn due within the sync window.</summary>
+        internal bool JointReady => JointCandidate && cooldown <= JointStrike.SyncWindow && JointInPlace;
+        /// <summary>Could come to a joint strike shortly: idle (not attacking, staggered or resting after a chain).</summary>
+        internal bool JointCandidate => state == EState.Move && !IsVulnerable && !IsDead && JointFree;
+        /// <summary>Not resting after a chain or a chase (knights, bishops and rooks say when; others never join).</summary>
+        protected virtual bool JointFree => false;
+        /// <summary>In place for its single attack (knights, bishops and rooks say when).</summary>
+        protected virtual bool JointInPlace => false;
+        /// <summary>Its single attack's own wind-up as shown (seconds), and from the wind-up's end to the blow reaching the King.</summary>
+        internal virtual float JointWindup => 1f;
+        internal virtual float JointTravel => 0f;
+        /// <summary>
+        /// Starts its single attack with a wind-up of <paramref name="windup"/> seconds as shown, adding the squares it
+        /// strikes to <paramref name="taken"/> (the partners after it keep clear of them where they can).
+        /// </summary>
+        internal virtual void StartJoint(float windup, System.Collections.Generic.HashSet<Vector2Int> taken) { }
+        /// <summary>What <see cref="BeginAttack"/> multiplies a wind-up by (the Dark tempo, the 무쌍 warning stretch).</summary>
+        protected float WindupScale => tempo * MusouEnemyTuning.WarningMultiplier(this);
+        /// <summary>Seconds a charge along <paramref name="dir"/> at <paramref name="speed"/> takes to come level with the King.</summary>
+        protected float DashTravel(Vector3 dir, float speed)
+        {
+            if (MusouEnemyTuning.ShortDash(this)) speed *= MusouEnemyTuning.DashSpeedMultiplier;
+            return Mathf.Max(0f, Vector3.Dot(Player.FlatPos - FlatPos, dir)) / Mathf.Max(1f, speed);
+        }
+        /// <summary>Adds the squares the charge just started crosses (its own square excluded) to <paramref name="taken"/>.</summary>
+        protected void AddDashSquares(System.Collections.Generic.HashSet<Vector2Int> taken)
+        {
+            float step = SquareStep(plan.dir);
+            for (float d = step; d <= plan.length + 0.01f; d += step)
+            {
+                var s = BoardSlots.ToSquare(atkStart + plan.dir * d);
+                if (BoardSlots.OnBoard(s)) taken.Add(s);
+            }
+        }
+
         // Slowed (the King's Black Aurora): walking speed scaled down until the slow runs out.
         float slowFactor = 1f, slowUntil;
 
@@ -769,8 +979,23 @@ namespace KingLastPiece
         public bool TakeAuraDamage(float damage, Vector3 source)
         {
             if (IsDead || OffBoard || state == EState.Spawning || damage <= 0f) return false;
+            if (!IsFormationGimmick) EndFormationMotion();
             Health -= damage;
-            if (Health > 0f) return false;
+            if (Health > 0f)
+            {
+                // A 무쌍 boss's posture follows its health here too (see LinkedPosture).
+                if (MusouBoss && !PoiseLocked && bossExposedTimer <= 0f)
+                {
+                    float drain = LinkedPosture(damage);
+                    if (drain > 0f)
+                    {
+                        poise -= drain;
+                        PoiseTaken();
+                        if (poise <= 0f) BossExpose(source);
+                    }
+                }
+                return false;
+            }
             Health = 0f;
             Die(source);
             return true;
@@ -860,8 +1085,11 @@ namespace KingLastPiece
             }
 
             // Every attack square is taken: wait close by (2–3 squares out), as near to where we are as possible.
-            for (int x = 0; x < BoardSlots.Size; x++)
-            for (int y = 0; y < BoardSlots.Size; y++)
+            // Clip the scan to the only possible waiting rings, preserving x/y tie order.
+            int minX = Mathf.Max(0, king.x - 3), maxX = Mathf.Min(BoardSlots.Size - 1, king.x + 3);
+            int minY = Mathf.Max(0, king.y - 3), maxY = Mathf.Min(BoardSlots.Size - 1, king.y + 3);
+            for (int x = minX; x <= maxX; x++)
+            for (int y = minY; y <= maxY; y++)
             {
                 var s = new Vector2Int(x, y);
                 int ring = BoardSlots.Chebyshev(s, king);
@@ -970,6 +1198,14 @@ namespace KingLastPiece
             plan.damage *= damageMult;
             plan.windup *= tempo;
             plan.recover *= tempo;
+            plan.windup *= MusouEnemyTuning.WarningMultiplier(this);
+            if (MusouEnemyTuning.Enabled)
+            {
+                plan.radius *= MusouEnemyTuning.HitAreaMultiplier;
+                if (plan.kind == AtkKind.Lunge) plan.length *= MusouEnemyTuning.HitAreaMultiplier;
+                if (MusouEnemyTuning.ShortDash(this) && plan.kind == AtkKind.Dash)
+                    plan.speed *= MusouEnemyTuning.DashSpeedMultiplier;
+            }
             atkStart = FlatPos;
             atkHit = false;
             landed = false;
@@ -983,8 +1219,12 @@ namespace KingLastPiece
                 case AtkKind.Dash:
                     float edge = DistanceToEdge(atkStart, plan.dir);
                     plan.length = Mathf.Min(plan.length, edge);
-                    // A charge ends on a square's centre (the next one of a chain sets off from a square, as a chess piece).
-                    if (plan.kind == AtkKind.Dash && plan.length >= 0.5f) plan.length = OnSquare(plan.length, edge);
+                    // Rooks and bishops stop short of the edge but always run past the King (see ReachToward).
+                    bool shortReach = plan.kind == AtkKind.Dash && MusouEnemyTuning.ShortReach(this);
+                    if (shortReach) plan.length = Mathf.Min(plan.length, ReachToward(atkStart, plan.dir, edge));
+                    // A charge ends on a square's centre (the next one of a chain sets off from a square, as a chess piece);
+                    // a shortened one rounds up, so it never stops before the point it was given.
+                    if (plan.kind == AtkKind.Dash && plan.length >= 0.5f) plan.length = OnSquare(plan.length, edge, shortReach);
                     if (plan.kind == AtkKind.Dash) plan.active = Mathf.Max(0.12f, plan.length / Mathf.Max(1f, plan.speed));
                     // Pawns keep the classic strip; the line pieces light the board squares along their charge.
                     telegraph = Type == PieceType.Pawn
@@ -1095,9 +1335,11 @@ namespace KingLastPiece
         protected static Vector2Int[] DiagonalSteps => Diagonal;
 
         /// <summary>Distance from a point to the nearest of the squares (0 inside one).</summary>
-        static float SquaresGap(Vector2Int[] squares, Vector3 p)
+        float SquaresGap(Vector2Int[] squares, Vector3 p)
         {
             float h = GameManager.TileSize * 0.5f, best = float.MaxValue;
+            // Board-square warnings remain conservative; the actual footprint is inset inside each warned tile.
+            if (MusouEnemyTuning.Enabled) h *= MusouEnemyTuning.HitAreaMultiplier;
             foreach (var s in squares)
             {
                 Vector3 c = BoardSlots.Center(s);
@@ -1206,7 +1448,8 @@ namespace KingLastPiece
                 case AtkKind.Lunge:
                 case AtkKind.Dash:
                 {
-                    float e = plan.kind == AtkKind.Lunge ? 1f - (1f - p) * (1f - p) : p;
+                    // A lunge (the pawn's thrust) gathers, darts and settles (smoothstep), so its reach is readable.
+                    float e = plan.kind == AtkKind.Lunge ? p * p * (3f - 2f * p) : p;
                     transform.position = atkStart + plan.dir * (plan.length * e);
                     modelTilt = Quaternion.Euler(16f, 0f, 0f);
                     TryHitPlayer(FlatPos, plan.radius);
@@ -1317,7 +1560,7 @@ namespace KingLastPiece
         void SyncGlow(float windupProgress)
         {
             float tti = TimeToImpact;
-            bool now = tti >= Telegraph.PerfectFrom && tti <= Telegraph.PerfectTo;
+            bool now = tti >= Telegraph.PerfectFrom && tti <= PlayerController.JustWindowAgainst(this) + Telegraph.ReactionLead;
             SetGlow(now ? WindupGlow * 0.9f : WindupGlow * (Mathf.Clamp01(windupProgress) * 0.6f));
         }
 
@@ -1354,12 +1597,12 @@ namespace KingLastPiece
             float gap = bySquares ? SquaresGap(plan.squares, Player.FlatPos) : d.magnitude - radius;
             if (gap <= Player.Radius) atkHit = Player.TakeHitFrom(this, plan.damage, plan.poise);
             // A near miss still counts for a perfect dodge (rolling out of the hit at the last moment).
-            else if (gap <= Player.Radius + PlayerController.NearMissMargin) Player.NotifyNearMiss(this);
+            else if (gap <= Player.Radius + PlayerController.NearMissMarginAgainst(this)) Player.NotifyNearMiss(this);
         }
 
         void ClearTelegraph()
         {
-            if (telegraph != null) Destroy(telegraph.gameObject);
+            if (telegraph != null) telegraph.Release();
             telegraph = null;
         }
 
@@ -1377,6 +1620,7 @@ namespace KingLastPiece
 
         public void BeginGrab()
         {
+            if (ImmovableByPlayer) return;
             BoardSlots.Release(this);
             ClearTelegraph();
             SetGlow(Color.black);
@@ -1400,6 +1644,7 @@ namespace KingLastPiece
         public void Launch(Vector3 direction, float speed, float upSpeed, float landingDamage, bool critical = false, float landingStagger = 0f,
             System.Action<EnemyBase, Vector3> onLand = null)
         {
+            if (ImmovableByPlayer) return;
             launchStagger = landingStagger;
             launchLand = onLand;
             direction.y = 0f;
@@ -1493,6 +1738,7 @@ namespace KingLastPiece
         public bool TakeHit(float damage, float poiseDamage, Vector3 source, bool breaker, bool priorityPosture = false)
         {
             if (IsDead || OffBoard || state == EState.Spawning) return false;
+            if (!IsFormationGimmick) EndFormationMotion();
 
             if (IsExposed) damage *= Balance.D.twoStage.vulnerableDamageMultiplier;
             else if (TwoStage && IsStunned) damage *= Balance.D.twoStage.stunnedDamageMultiplier;
@@ -1509,8 +1755,9 @@ namespace KingLastPiece
                 return true;
             }
 
-            // Being swung, thrown or getting up: damage only, no reaction.
-            if (state == EState.Grabbed || state == EState.Launched || state == EState.Getup) return true;
+            // Being swung, thrown or getting up: damage only, no reaction. The gimmick rooks of the 무쌍 patterns never react
+            // either (no reel, flinch, posture or stagger: only the hit flash and cracks show).
+            if (state == EState.Grabbed || state == EState.Launched || state == EState.Getup || IsFormationGimmick) return true;
 
             // Airborne (or about to be popped up): a big snap-back and twist; on the ground a smaller one.
             Reel(state == EState.Airborne || (stagger != null && stagger.Vulnerable) ? 1f : 0.55f);
@@ -1533,7 +1780,10 @@ namespace KingLastPiece
 
             if (TwoStage)
             {
-                BossHit(LimitOrdinaryPosture(poiseDamage, priorityPosture), source, breaker);
+                // 무쌍 bosses: the posture drains at least PostureLead × as fast as the health (a share of the blow's damage),
+                // so it always breaks before the health runs out, however strong the King's build.
+                float drain = Mathf.Max(LimitOrdinaryPosture(poiseDamage, priorityPosture), LinkedPosture(damage));
+                BossHit(drain, source, breaker);
                 return true;
             }
 
@@ -1552,7 +1802,7 @@ namespace KingLastPiece
             else if (state == EState.Move)
             {
                 Vector3 away = FlatPos - new Vector3(source.x, 0f, source.z);
-                if (away.sqrMagnitude > 0.001f) transform.position += away.normalized * hitShove;
+                if (away.sqrMagnitude > 0.001f && !ImmovableByPlayer) transform.position += away.normalized * hitShove;
             }
             return true;
         }
@@ -1583,7 +1833,7 @@ namespace KingLastPiece
             CancelAction();
             currentStagger = duration;
             Vector3 away = FlatPos - new Vector3(source.x, 0f, source.z);
-            flinchPush = away.sqrMagnitude > 0.001f ? away.normalized * 2.5f : Vector3.zero;
+            flinchPush = away.sqrMagnitude > 0.001f && !ImmovableByPlayer ? away.normalized * 2.5f : Vector3.zero;
             Enter(EState.Stagger);
         }
 
@@ -1606,6 +1856,7 @@ namespace KingLastPiece
         /// </summary>
         void LaunchUp(Vector3 source, bool forced = false)
         {
+            if (ImmovableByPlayer) return;
             AimFallAwayFromKing();
             CancelAction();
             bool alreadyAirborne = state == EState.Airborne;
@@ -1703,6 +1954,29 @@ namespace KingLastPiece
             reelYawVel += Random.Range(-1f, 1f) * 800f * strength;
         }
 
+        /// <summary>An extra hit reel from an effect (a heavy projectile's impact): the top snaps back away from the King.</summary>
+        public void HitReel(float strength)
+        {
+            if (!IsDead && strength > 0f) Reel(strength);
+        }
+
+        float hitFreezeUntil, hitFreezeLength;
+        Vector3 hitFreezeBase, hitFreezeDir;
+
+        /// <summary>
+        /// A local hit-stop (the world keeps going): this piece alone holds still for <paramref name="seconds"/>, shuddering
+        /// along <paramref name="direction"/>; its knockback and reel play out when it lets go. Ignored while dead or spawning.
+        /// </summary>
+        public void HitFreeze(float seconds, Vector3 direction)
+        {
+            if (IsDead || state == EState.Spawning || seconds <= 0f) return;
+            if (Time.time >= hitFreezeUntil) hitFreezeBase = model.localPosition;
+            hitFreezeLength = seconds;
+            hitFreezeUntil = Mathf.Max(hitFreezeUntil, Time.time + seconds);
+            Vector3 local = transform.InverseTransformDirection(new Vector3(direction.x, 0f, direction.z));
+            hitFreezeDir = local.sqrMagnitude > 1e-6f ? local.normalized : Vector3.forward;
+        }
+
         /// <summary>Damped springs that bring the reel back upright.</summary>
         void UpdateReel(float dt)
         {
@@ -1737,7 +2011,7 @@ namespace KingLastPiece
         /// <param name="stagger">Seconds it stays staggered.</param>
         public void Shove(Vector3 push, float stagger = 0.45f)
         {
-            if (IsDead || state == EState.Spawning || state == EState.Grabbed || state == EState.Launched ||
+            if (IsDead || ImmovableByPlayer || state == EState.Spawning || state == EState.Grabbed || state == EState.Launched ||
                 state == EState.Airborne || state == EState.Getup) return;
             CancelAction();
             BoardSlots.Release(this);
@@ -1799,13 +2073,30 @@ namespace KingLastPiece
         {
             ExposedAt = Time.unscaledTime;
             Sfx.Play("STG_Vulnerable", transform.position + Vector3.up * modelHeight);
-            Sfx.Play("STG_Vulnerable_Loop", transform.position + Vector3.up * modelHeight);
+            StartVulnerableLoop();
             FlashAfter(VulnerableFlash, 0.2f);   // after the struck flash, so both read
             GroundDiamond(1.6f, 0.35f);
             // Always shown, even on top of the hit effect: it is the guard-break signal.
             Vfx.Burst(SlashFxKind.SlashC, transform.position + Vector3.up * (modelHeight + 0.2f), Quaternion.identity, 0.9f, VulnerableColor, "flare", "spark");
             Effects.Sparks(transform.position + Vector3.up * 2f, VulnerableColor, 16, 4f);
             Game.Rig.Shake(0.15f);
+        }
+
+        /// <summary>STG_Vulnerable_Loop over the piece while it is exposed or stunned (stopped when that ends, or it dies).</summary>
+        bool vulnerableLoop;
+
+        void StartVulnerableLoop()
+        {
+            if (vulnerableLoop) return;
+            vulnerableLoop = true;
+            Sfx.Play("STG_Vulnerable_Loop", transform.position + Vector3.up * modelHeight);
+        }
+
+        void StopVulnerableLoop()
+        {
+            if (!vulnerableLoop) return;
+            vulnerableLoop = false;
+            Sfx.Stop("STG_Vulnerable_Loop", transform.position);
         }
 
         /// <summary>While Vulnerable: dizzy wobble (the swirl over the head is the Dizzy effect, see UpdateDizzy).</summary>
@@ -1895,7 +2186,7 @@ namespace KingLastPiece
         {
             float distance = IsBoss ? hitShove : Balance.D.twoStage.pushDistance;
             Vector3 away = FlatPos - new Vector3(source.x, 0f, source.z);
-            if (distance <= 0f || away.sqrMagnitude < 0.001f) return;
+            if (distance <= 0f || away.sqrMagnitude < 0.001f || ImmovableByPlayer) return;
             exposedPush = away.normalized * (distance * 10f);   // it decays at e^(-10t): the speed is ten times the distance
         }
 
@@ -1905,7 +2196,7 @@ namespace KingLastPiece
         /// </summary>
         public void Knock(Vector3 source, float distance)
         {
-            if (IsDead || distance <= 0f) return;
+            if (IsDead || distance <= 0f || ImmovableByPlayer) return;
             Vector3 away = FlatPos - new Vector3(source.x, 0f, source.z);
             if (away.sqrMagnitude < 0.001f) return;
             exposedPush += away.normalized * (distance * (IsBoss ? 0.33f : 1f) * 10f);
@@ -1919,7 +2210,7 @@ namespace KingLastPiece
             bonusLie = ForcedLaunchLie;
             LaunchUp(source, true);
             PostureBreakBurst(source);
-            Sfx.Play("STG_Vulnerable_Loop", transform.position + Vector3.up * modelHeight);
+            StartVulnerableLoop();
         }
 
         static readonly Color BreakSilver = new Color(0.85f, 0.92f, 1f);
@@ -1980,14 +2271,14 @@ namespace KingLastPiece
             else if (state == EState.Move)
             {
                 Vector3 away = FlatPos - new Vector3(source.x, 0f, source.z);
-                if (away.sqrMagnitude > 0.001f) transform.position += away.normalized * hitShove;
+                if (away.sqrMagnitude > 0.001f && !ImmovableByPlayer) transform.position += away.normalized * hitShove;
             }
         }
 
         void BossBreak(Vector3 source, bool withDamage)
         {
             bossExposedTimer = 0f;
-            if (MusouBoss) Game.Director?.RewardBossPostureBreak();
+            if (MusouBoss) Game.Director?.RewardBossPostureBreak(this);
             if (withDamage) BreakDamage(source);
             if (IsDead) return;
             BossStun(source);
@@ -2025,8 +2316,10 @@ namespace KingLastPiece
         void Die(Vector3 source)
         {
             IsDead = true;
+            StopVulnerableLoop();
             if (Game != null) Game.ReportKill(this);
-            if (aura != null) Destroy(aura);
+            if (aura != null) EliteAura.Release(aura);
+            aura = null;
             if (dizzy != null) Destroy(dizzy);
             BoardSlots.Release(this);
             ClearTelegraph();
@@ -2067,14 +2360,41 @@ namespace KingLastPiece
                 }
                 crumbled = true;
                 // Rubble flies off along the killing blow; harder blows throw it farther. Black inside.
-                Crumble.Spawn(damageFx != null ? damageFx.BodyRenderers() : model.GetComponentsInChildren<Renderer>(), deathAway, new Color(0.02f, 0.02f, 0.025f),
+                // Refresh into reused storage: multipart bosses can add or remove renderers after setup.
+                if (damageFx != null) damageFx.BodyRenderers(modelRenderers);
+                else model.GetComponentsInChildren(modelRenderers);
+                Crumble.Spawn(modelRenderers, deathAway, new Color(0.02f, 0.02f, 0.025f),
                     DeathForce > 0f ? DeathForce : Mathf.Clamp(lastHitDamage / 18f, 0.8f, 2.5f));
                 Sfx.Play("EN_Crumble", transform.position);
                 Sfx.Play("EN_Debris", transform.position);
                 model.gameObject.SetActive(false);
                 Game.Rig.Shake(IsBoss ? 0.6f : 0.2f);
             }
-            if (t > CrackTime + DeathDelay + 0.3f) Destroy(gameObject);
+            if (t > CrackTime + DeathDelay + 0.3f) Despawn();
+        }
+
+        /// <summary>
+        /// 무쌍 pieces: the model came from <see cref="PieceModelPool"/> and goes back to it when the piece is taken off the
+        /// board (see <see cref="Despawn"/>). Null for every other piece.
+        /// </summary>
+        internal PieceModelPool.Entry PooledModel { get; set; }
+
+        /// <summary>
+        /// Takes the piece off the board for good (where it used to be destroyed): the piece is destroyed; a pooled model
+        /// (and the Dark aura on it) is put away for reuse first instead of going with it.
+        /// </summary>
+        public void Despawn()
+        {
+            var pooled = PooledModel;
+            PooledModel = null;
+            StopVulnerableLoop();
+            if (pooled != null)
+            {
+                if (aura != null) EliteAura.Release(aura);
+                aura = null;
+                PieceModelPool.Release(pooled);
+            }
+            Destroy(gameObject);
         }
 
         void AnimateSpawn()
@@ -2089,12 +2409,15 @@ namespace KingLastPiece
                 Sfx.Play("EN_Spawn", transform.position);
                 if (IsBoss) Sfx.Play("QUEEN_Intro");
                 Vfx.Dust(transform.position, 1.1f);  // set down on the board like a chess move
+                if (MusouEnemyTuning.Enabled)
+                    cooldown = Mathf.Max(cooldown, MusouEnemyTuning.FirstAttackDelay);
                 Enter(EState.Move);
             }
         }
 
         protected virtual void OnDestroy()
         {
+            Game?.InvalidateEnemyCounts();
             ClearTelegraph();
             BoardSlots.Release(this);
         }

@@ -4,20 +4,28 @@ namespace KingLastPiece
 {
     public static partial class ItemCatalog
     {
-        /// <summary>The three E skills (design doc §9; one slot, a new one replaces the held one).</summary>
+        /// <summary>
+        /// The four E skills (design doc v0.4 §5, §14.1; one slot, a new one replaces the held one; long cooldowns).
+        /// Signatures: whirlwind = the King spinning on the move; kingdom = hourglass/countdown lane; landing = charge
+        /// lane/downward chevron; black hole = a lens held at an aimed spot.
+        /// </summary>
         static partial void RegisterSkills(List<Item> list)
         {
-            list.Add(Effect(WhirlwindSkill.EffectId, "회전 폭풍", H, ItemTree.Skill,
-                "[E] 2초간 대회전하며 주변 적을 끌어당기고 0.15초마다 35 피해, 끝에 바깥으로 튕겨내며 200 피해. " +
-                "반경 ∝ 범위, 타수 ∝ 공속. 검기가 있으면 사방으로 검기 방사(폭풍의 왕관: 2배). 쿨다운 12초",
+            list.Add(Effect(WhirlwindSkill.EffectId, "회전 폭풍", "Whirlwind", H, ItemTree.Skill,
+                "[E] 2초간 회전하며 적을 끌어당겨 벱니다\n0.15초마다 35 · 마지막 200\n쿨다운 45초",
+                "[E] Spin for 2 s, pulling enemies in\n35 per 0.15 s · 200 finish\nCooldown 45 s",
                 ItemKind.ESkill));
-            list.Add(Effect(TheKingdomSkill.EffectId, "더 킹덤", L, ItemTree.Skill,
-                "[E] 1.5초간 시간 정지(공속 100% 초과분 100%마다 +0.3초). 정지 중 준 피해가 해제 순간 한 번 더 터지고(×2) " +
-                "화면 안의 모든 적에게 150 피해. 킹데비스탄이 있으면 잔상 2배. 쿨다운 25초",
+            list.Add(Effect(TheKingdomSkill.EffectId, "더 킹덤", "The Kingdom", L, ItemTree.Skill,
+                "[E] 5초간 시간을 멈춥니다\n해제 시 그동안 준 피해 한 번 더 + 화면 내 적 400\n쿨다운 90초",
+                "[E] Stop time for 5 s\nOn release: damage dealt hits again + 400 to all on screen\nCooldown 90 s",
                 ItemKind.ESkill));
-            list.Add(Effect(HeroLandingSkill.EffectId, "히어로 랜딩", H, ItemTree.Skill,
-                "[E] 누르고 있으면 차징(최대 1초), 놓으면 조준 지점(최대 6칸)으로 도약해 내려찍기. " +
-                "충격파 400~800(차징), 반경 2.5칸 × 범위. 기 모으기·오버차지 적용. 쿨다운 10초",
+            list.Add(Effect(HeroLandingSkill.EffectId, "히어로 랜딩", "Hero Landing", H, ItemTree.Skill,
+                "[E] 조준한 곳(최대 6칸)에 뛰어올라 내려찍습니다\n피해 400~800(차징) · 반경 2.5칸\n쿨다운 45초",
+                "[E] Leap to the aimed spot (up to 6 squares) and slam\n400~800 damage (charge) · 2.5-square radius\nCooldown 45 s",
+                ItemKind.ESkill));
+            list.Add(Effect(BlackHoleSkill.EffectId, "블랙홀", "Black Hole", H, ItemTree.Skill,
+                "[E] 조준한 곳(최대 6칸)에 블랙홀을 3초간 엽니다\n반경 2칸 끌어당김 · 0.5초마다 20 · 마지막 80\n쿨다운 60초",
+                "[E] Open a Black Hole at the aimed spot for 3 s\nPulls within 2 squares · 20 per 0.5 s · 80 at the end\nCooldown 60 s",
                 ItemKind.ESkill));
         }
     }

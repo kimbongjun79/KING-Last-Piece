@@ -12,7 +12,7 @@ namespace KingLastPiece
         }
         protected override void Configure()
         {
-            DisplayName = "훈련용 허수아비";
+            SetDisplayName("훈련용 허수아비", "Training Dummy");
             SetHealth(160f);
             SetRadius(0.45f);
             moveSpeed = 0f;

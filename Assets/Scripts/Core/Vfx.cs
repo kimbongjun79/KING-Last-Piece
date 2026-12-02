@@ -37,6 +37,17 @@ namespace KingLastPiece
             if (followTarget != null) FollowTarget.Attach(go, followTarget);
         }
 
+        /// <summary>
+        /// Drops the follower <see cref="Track"/> gave a pooled effect, so a reused one starts without, as a new one does
+        /// (a fresh follower is added again when it is tracked).
+        /// </summary>
+        internal static void Untrack(GameObject go)
+        {
+            if (!go.TryGetComponent<FollowTarget>(out var f)) return;
+            f.enabled = false;
+            Object.Destroy(f);
+        }
+
         static void HitCore(Vector3 pos, Vector3 dir, bool heavy)
         {
             dir.y = 0f;
@@ -95,12 +106,12 @@ namespace KingLastPiece
         public static bool SlashFollowing(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color? tint, Transform follow, bool mirror = false, float visualIntensity = 1f)
         {
             followTarget = follow;
-            try { return Slash(kind, pos, rot, scale, tint, null, mirror, lifeScale: visualIntensity < 1f ? 0.75f : 1f, visualIntensity: visualIntensity); }
+            try { return Slash(kind, pos, rot, scale, tint, (LayerFilter)null, mirror, lifeScale: visualIntensity < 1f ? 0.75f : 1f, visualIntensity: visualIntensity); }
             finally { followTarget = null; }
         }
 
-        /// <param name="keep">When set, only particle systems whose (lower-case) name passes keep emitting.</param>
-        static bool Slash(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color? tint, System.Predicate<string> keep,
+        /// <param name="keep">When set, only particle systems whose (lower-case) name it keeps go on emitting.</param>
+        static bool Slash(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color? tint, LayerFilter keep,
                           bool mirror = false, float dustLife = 1f, bool burst = false, float lifeScale = 1f, float visualIntensity = 1f)
         {
             Vector3 facingRight = rot * Vector3.right;
@@ -124,16 +135,37 @@ namespace KingLastPiece
             // (Effects Lab E6): this turn about the vertical makes the sweep run right → front → left of the facing.
             if (kind != SlashFxKind.AoeA)
                 rot = Quaternion.AngleAxis(SlashYawFix, Vector3.up) * rot;
-            var fx = Object.Instantiate(prefab, pos, rot);
-            if (followTarget != null)
+            var look = new SlashLook(prefab, kind, keep, tint, dustLife, burst, lifeScale, visualIntensity, followTarget != null);
+            var pooled = PooledSlash.Take(look);
+            bool fresh = pooled == null;
+            GameObject fx;
+            if (!fresh)
             {
-                // Riding along with a piece: simulate in local space so live particles move with it.
-                foreach (var ps in fx.GetComponentsInChildren<ParticleSystem>())
+                // A parked instance of this look was configured exactly as below; it only needs its transform and a
+                // restart (stopped and cleared when parked; play on awake normally restarts it on activation).
+                fx = pooled.gameObject;
+                fx.transform.SetPositionAndRotation(pos, rot);
+                fx.SetActive(true);
+                foreach (var ps in pooled.systems)
+                    if (!ps.isPlaying) ps.Play(false);
+                if (followTarget != null) Track(fx);
+            }
+            else
+            {
+                fx = Object.Instantiate(prefab, pos, rot);
+                pooled = fx.AddComponent<PooledSlash>();
+                pooled.look = look;
+                pooled.systems = fx.GetComponentsInChildren<ParticleSystem>();
+                if (followTarget != null)
                 {
-                    var m = ps.main;
-                    m.simulationSpace = ParticleSystemSimulationSpace.Local;
+                    // Riding along with a piece: simulate in local space so live particles move with it.
+                    foreach (var ps in pooled.systems)
+                    {
+                        var m = ps.main;
+                        m.simulationSpace = ParticleSystemSimulationSpace.Local;
+                    }
+                    Track(fx);
                 }
-                Track(fx);
             }
             var s = Vector3.one * scale;
             if (mirror)
@@ -145,16 +177,19 @@ namespace KingLastPiece
                 else s.x = -s.x;
             }
             fx.transform.localScale = s;
+            // Replaces Object.Destroy(fx, delay): the instance is parked (or destroyed) at that same moment.
+            pooled.releaseAt = Time.time + 2.2f * Mathf.Max(1f, dustLife);
+            if (!fresh) return true;
             if (kind == SlashFxKind.SlashBVertical)
             {
                 // Same as NamuFX's "Slash_B_vertical Variant": the slash layers are stood up on their side.
                 foreach (var t in fx.GetComponentsInChildren<Transform>())
                     if (t.name == "slash_add" || t.name == "slash_alp") t.localRotation = Quaternion.Euler(0f, 90f, -68.41f);
             }
-            foreach (var ps in fx.GetComponentsInChildren<ParticleSystem>())
+            foreach (var ps in pooled.systems)
             {
                 string n = ps.name.ToLowerInvariant();
-                if (keep != null && !keep(n))
+                if (keep != null && !keep.Keeps(n))
                 {
                     var em = ps.emission;
                     em.enabled = false;
@@ -193,7 +228,6 @@ namespace KingLastPiece
                     if (r.trailMaterial != null) r.trailMaterial = VertexColored(r.trailMaterial, burst);
                 }
             }
-            Object.Destroy(fx, 2.2f * Mathf.Max(1f, dustLife));
             return true;
         }
 
@@ -201,15 +235,8 @@ namespace KingLastPiece
         /// Plays only some layers of a NamuFX prefab (e.g. just its flash and sparks), recolored.
         /// Layers match by substring of the particle system's name. Returns false when the pack is missing.
         /// </summary>
-        public static bool Burst(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color tint, params string[] layers)
-        {
-            System.Predicate<string> keep = n =>
-            {
-                foreach (var l in layers) if (n.Contains(l)) return true;
-                return false;
-            };
-            return Slash(kind, pos, rot, scale, tint, keep, false, 1f, true);
-        }
+        public static bool Burst(SlashFxKind kind, Vector3 pos, Quaternion rot, float scale, Color tint, params string[] layers) =>
+            Slash(kind, pos, rot, scale, tint, LayerFilter.For(layers), false, 1f, true);
 
         /// <summary>World-yaw correction applied to directional NamuFX slashes (calibrated in Effects Lab E6).</summary>
         public static float SlashYawFix = 180f;
@@ -226,7 +253,7 @@ namespace KingLastPiece
             Sfx.Play("IMP_Dust", center);
             center.y = 0.15f;
             bool any = false;
-            System.Predicate<string> dustOnly = n => n.Contains("smoke") || n.Contains("dust");
+            var dustOnly = LayerFilter.DustOnly;
             int puffs = Mathf.Clamp(Mathf.RoundToInt(radius * 2.4f), 5, 11);
             if (visualIntensity < 1f) puffs = Mathf.Max(1, Mathf.RoundToInt(puffs * 0.55f));
             float offset = Random.value * 360f;
@@ -252,7 +279,7 @@ namespace KingLastPiece
             foot.y = 0.1f;
             back.y = 0f;
             if (back.sqrMagnitude < 0.01f) back = Vector3.back;
-            System.Predicate<string> dustOnly = n => n.Contains("smoke") || n.Contains("dust");
+            var dustOnly = LayerFilter.DustOnly;
             Slash(SlashFxKind.SlashA, foot + back.normalized * 0.25f, Quaternion.LookRotation(back), 0.55f, null, dustOnly, false, 1.4f);
             Effects.Sparks(foot, DustColor, 4, 2.5f);
         }
@@ -313,7 +340,8 @@ namespace KingLastPiece
 
         /// <param name="strength">~0.6 small landing, 1 normal slam, 1.3+ big finisher.</param>
         /// <param name="cracks">Leave cracks in the board (off for a thrown piece that has just hit the edge).</param>
-        /// <param name="ring">Colour of the big square ring at the centre (default: ember for a hostile impact, else the accent).</param>
+        /// <param name="ring">Colour of the big square ring at the centre (default: ember for a hostile impact, else the accent).
+        /// 무쌍: a round impact (no <paramref name="ringSize"/>) draws a textured shock ring at its true radius instead.</param>
         /// <param name="ringSize">Half-width of that ring (default <paramref name="radius"/>), e.g. to outline the struck squares.</param>
         public static void GroundImpact(Vector3 center, float radius, float strength, bool hostile = false, bool cracks = true,
             Color? ring = null, float? ringSize = null)
@@ -323,7 +351,10 @@ namespace KingLastPiece
             Sfx.Play("IMP_BoardRipple", center);
             Color accent = ring ?? (hostile ? Ember : Accent);
             BoardFx.Ripple(center, radius, strength);
-            SquareRingFx.Spawn(center, ringSize ?? radius, accent, 0.5f, 0f);
+            // 무쌍: a round impact gets the textured shock ring at its radius (scorched where the board cracks) instead of
+            // the flat square outline; an explicit ringSize still outlines its struck squares.
+            if (!(ItemVfx.Enabled && ringSize == null && GroundMarker.Burst(center, radius, accent, 0.5f, cracks)))
+                SquareRingFx.Spawn(center, ringSize ?? radius, accent, 0.5f, 0f);
             // The squares lift while rippling; the deep projector keeps the cracks visible.
             if (cracks) CrackDecalFx.Spawn(center, Mathf.Min(6f, radius * 2f), strength * 0.8f, 1.1f);
             Confetti(center + Vector3.up * 0.1f, Vector3.zero, Mathf.RoundToInt(10 * strength), 4f * strength);
@@ -348,10 +379,11 @@ namespace KingLastPiece
             for (int i = 0; i < count; i++)
             {
                 float s = Random.Range(0.08f, 0.14f);
-                var t = PieceFactory.Part(PrimitiveType.Cube, null, pos + Random.insideUnitSphere * 0.1f,
-                    new Vector3(s, 0.01f, s), i % 2 == 0 ? white : black, Random.rotation.eulerAngles);
-                Track(t.gameObject);
-                var p = t.gameObject.AddComponent<FlutterParticle>();
+                // Same Random draws, in the same order, as the PieceFactory.Part call this replaces.
+                var at = pos + Random.insideUnitSphere * 0.1f;
+                var euler = Random.rotation.eulerAngles;
+                var p = FlutterParticle.Spawn(at, new Vector3(s, 0.01f, s), i % 2 == 0 ? white : black, euler);
+                Track(p.gameObject);
                 Vector3 v = Random.onUnitSphere;
                 v.y = Mathf.Abs(v.y) + 0.6f;
                 p.velocity = (v.normalized + dir * 0.7f).normalized * speed * Random.Range(0.5f, 1.1f);
@@ -363,14 +395,170 @@ namespace KingLastPiece
         }
     }
 
+    /// <summary>Particle layers of a NamuFX prefab that keep emitting, by (lower-case) name substring; one instance per set.</summary>
+    sealed class LayerFilter
+    {
+        public static readonly LayerFilter DustOnly = new LayerFilter(new[] { "smoke", "dust" });
+        static readonly List<LayerFilter> sets = new List<LayerFilter>();
+        readonly string[] parts;
+
+        LayerFilter(string[] parts) => this.parts = parts;
+
+        public bool Keeps(string name)
+        {
+            foreach (var p in parts)
+                if (name.Contains(p)) return true;
+            return false;
+        }
+
+        /// <summary>The shared filter for this list of layers (same strings, same order).</summary>
+        public static LayerFilter For(string[] layers)
+        {
+            foreach (var f in sets)
+                if (Same(f.parts, layers)) return f;
+            var made = new LayerFilter((string[])layers.Clone());
+            sets.Add(made);
+            return made;
+        }
+
+        static bool Same(string[] a, string[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (a[i] != b[i]) return false;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Everything <c>Vfx.Slash</c> configures on a NamuFX instance apart from its transform: two calls with equal looks
+    /// leave identical instances, so one can be replayed for the other.
+    /// </summary>
+    readonly struct SlashLook : System.IEquatable<SlashLook>
+    {
+        readonly GameObject prefab;
+        readonly SlashFxKind kind;
+        readonly LayerFilter keep;
+        readonly Color tint;
+        readonly bool tinted, burst, follow;
+        readonly float dustLife, lifeScale, visualIntensity;
+
+        public SlashLook(GameObject prefab, SlashFxKind kind, LayerFilter keep, Color? tint, float dustLife, bool burst,
+            float lifeScale, float visualIntensity, bool follow)
+        {
+            this.prefab = prefab;
+            this.kind = kind;
+            this.keep = keep;
+            tinted = tint.HasValue;
+            this.tint = tint ?? default;
+            this.dustLife = dustLife;
+            this.burst = burst;
+            this.lifeScale = lifeScale;
+            this.visualIntensity = visualIntensity;
+            this.follow = follow;
+        }
+
+        // Exact comparisons (Color.Equals, float ==): a look only matches a bit-identical configuration.
+        public bool Equals(SlashLook o) =>
+            ReferenceEquals(prefab, o.prefab) && kind == o.kind && ReferenceEquals(keep, o.keep) && tinted == o.tinted &&
+            tint.Equals(o.tint) && dustLife == o.dustLife && burst == o.burst && lifeScale == o.lifeScale &&
+            visualIntensity == o.visualIntensity && follow == o.follow;
+
+        public override bool Equals(object obj) => obj is SlashLook o && Equals(o);
+
+        // The prefab's instance id outlives the asset, so a stored key keeps its hash.
+        public override int GetHashCode() => System.HashCode.Combine(ReferenceEquals(prefab, null) ? 0 : prefab.GetInstanceID(), kind, keep,
+            tint, dustLife, lifeScale, visualIntensity, (tinted ? 1 : 0) | (burst ? 2 : 0) | (follow ? 4 : 0));
+    }
+
+    /// <summary>
+    /// A NamuFX instance played by <c>Vfx.Slash</c>. When the delay of the <c>Object.Destroy</c> it replaces runs out
+    /// (scaled game time, like that delay), it is parked: follower removed, every particle system stopped and cleared,
+    /// inactive. It is replayed later only for an equal <see cref="SlashLook"/>. Past the caps it is destroyed as before.
+    /// </summary>
+    public sealed class PooledSlash : MonoBehaviour
+    {
+        const int PerLook = 40, Total = 200;
+        static readonly Dictionary<SlashLook, Stack<PooledSlash>> parked = new Dictionary<SlashLook, Stack<PooledSlash>>();
+        static int parkedCount;
+        static bool purgeHooked;
+
+        internal SlashLook look;
+        internal ParticleSystem[] systems;
+        internal float releaseAt;
+
+        /// <summary>A parked instance of <paramref name="look"/> (inactive), or null.</summary>
+        internal static PooledSlash Take(SlashLook look)
+        {
+            if (!parked.TryGetValue(look, out var stack)) return null;
+            while (stack.Count > 0)
+            {
+                var s = stack.Pop();
+                parkedCount--;
+                if (s != null) return s;   // parked instances die with their scene
+            }
+            return null;
+        }
+
+        void Update()
+        {
+            if (Time.time < releaseAt) return;
+            if (!parked.TryGetValue(look, out var stack)) parked[look] = stack = new Stack<PooledSlash>();
+            if (stack.Count >= PerLook || parkedCount >= Total)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            if (!purgeHooked)
+            {
+                purgeHooked = true;
+                UnityEngine.SceneManagement.SceneManager.sceneUnloaded += Purge;
+            }
+            Vfx.Untrack(gameObject);
+            foreach (var ps in systems) ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+            gameObject.SetActive(false);
+            stack.Push(this);
+            parkedCount++;
+        }
+
+        /// <summary>Forgets the instances an unloaded scene took with it, so they stop counting against the caps.</summary>
+        static void Purge(UnityEngine.SceneManagement.Scene _)
+        {
+            parkedCount = 0;
+            foreach (var stack in parked.Values)
+            {
+                if (stack.Count == 0) continue;
+                var all = stack.ToArray();   // top first
+                stack.Clear();
+                for (int i = all.Length - 1; i >= 0; i--)
+                    if (all[i] != null) stack.Push(all[i]);
+                parkedCount += stack.Count;
+            }
+        }
+    }
+
     /// <summary>Light, air-braked particle that tumbles (confetti).</summary>
     public class FlutterParticle : MonoBehaviour
     {
+        const int PoolCap = 256;
         public Vector3 velocity, spin;
         public float life, maxLife;
         /// <summary>Playback speed (1 = real time).</summary>
         public float rate = 1f;
         Vector3 startScale;
+
+        /// <summary>
+        /// A confetti square placed as <see cref="PieceFactory.Part"/> places a new one. The caller sets velocity, spin,
+        /// rate and life; a reused one's <see cref="FollowTarget"/> was removed when it was parked.
+        /// </summary>
+        internal static FlutterParticle Spawn(Vector3 pos, Vector3 scale, Material mat, Vector3 euler)
+        {
+            var p = EffectPool<FlutterParticle>.Take();
+            if (p == null) p = PieceFactory.FxPart(PrimitiveType.Cube, null, pos, scale, mat, euler).gameObject.AddComponent<FlutterParticle>();
+            else Effects.Reuse(p.transform, null, pos, scale, mat, euler);
+            p.startScale = scale;   // what Start reads on a new one
+            return p;
+        }
 
         void Start() => startScale = transform.localScale;
 
@@ -392,7 +580,7 @@ namespace KingLastPiece
             life -= dt;
             // Shrinks away over the second half of its life.
             transform.localScale = startScale * Mathf.Clamp01(life / (maxLife * 0.5f));
-            if (life <= 0f) Destroy(gameObject);
+            if (life <= 0f && !EffectPool<FlutterParticle>.Park(this, PoolCap)) Destroy(gameObject);
         }
     }
 
@@ -402,7 +590,7 @@ namespace KingLastPiece
     /// </summary>
     public class CrackFx : MonoBehaviour
     {
-        const float Hold = 1.6f, Fade = 0.7f, GlowTime = 0.55f;
+        const float Hold = 0.5f, Fade = 0.4f, GlowTime = 0.35f;
         readonly List<Transform> lines = new List<Transform>();
         readonly List<Transform> glow = new List<Transform>();
         readonly List<Vector3> lineScale = new List<Vector3>();
@@ -428,7 +616,7 @@ namespace KingLastPiece
             // Crushed crater: overlapping dark slabs at random angles make an irregular hole.
             float crater = 0.32f * strength;
             for (int i = 0; i < 4; i++)
-                fx.Add(PieceFactory.Part(PrimitiveType.Cube, go.transform, center + Vector3.up * 0.005f + Vector3.Scale(Random.insideUnitSphere, new Vector3(1f, 0f, 1f)) * crater * 0.3f,
+                fx.Add(PieceFactory.FxPart(PrimitiveType.Cube, go.transform, center + Vector3.up * 0.005f + Vector3.Scale(Random.insideUnitSphere, new Vector3(1f, 0f, 1f)) * crater * 0.3f,
                     new Vector3(crater * Random.Range(1.2f, 1.8f), 0.003f, crater * Random.Range(0.8f, 1.3f)), dark, new Vector3(0f, Random.value * 180f, 0f)), false);
             // Strong slams heave broken pieces of the square up out of the board.
             if (strength >= 1f)
@@ -462,9 +650,9 @@ namespace KingLastPiece
                 Vector3 mid = (p + q) * 0.5f;
                 float w = Mathf.Lerp(width, width * 0.25f, k);
                 var rot = new Vector3(0f, angle, 0f);
-                Add(PieceFactory.Part(PrimitiveType.Cube, transform, mid + Vector3.up * 0.004f, new Vector3(w, 0.004f, seg * 1.08f), dark, rot), false);
+                Add(PieceFactory.FxPart(PrimitiveType.Cube, transform, mid + Vector3.up * 0.004f, new Vector3(w, 0.004f, seg * 1.08f), dark, rot), false);
                 if (gold != null)
-                    Add(PieceFactory.Part(PrimitiveType.Cube, transform, mid + Vector3.up * 0.0065f, new Vector3(w * 0.4f, 0.003f, seg * 1.02f), gold, rot), true);
+                    Add(PieceFactory.FxPart(PrimitiveType.Cube, transform, mid + Vector3.up * 0.0065f, new Vector3(w * 0.4f, 0.003f, seg * 1.02f), gold, rot), true);
                 if (canFork && s >= 1 && Random.value < 0.35f)
                     Branch(q, angle + (Random.value < 0.5f ? -1f : 1f) * Random.Range(25f, 45f), 0f,
                         length * 0.4f, w * 0.7f, Random.Range(2, 4), dark, gold, false);
@@ -496,26 +684,53 @@ namespace KingLastPiece
     /// <summary>Expanding square outline (a chess square) that sinks into the board.</summary>
     public class SquareRingFx : MonoBehaviour
     {
+        const int PoolCap = 48;
         float radius, duration, t, widthScale = 1f;
         Transform[] sides;
+        Renderer[] sideRenderers;
 
         /// <param name="yaw">Square orientation (45 = a diamond); random 0/45 when omitted.</param>
         public static void Spawn(Vector3 center, float radius, Color color, float duration, float? yaw = null)
         {
-            var go = new GameObject("SquareRing");
-            go.transform.position = new Vector3(center.x, 0.03f, center.z);
-            go.transform.rotation = Quaternion.Euler(0f, yaw ?? (Random.value < 0.5f ? 0f : 45f), 0f);
-            var fx = go.AddComponent<SquareRingFx>();
-            fx.radius = radius;
-            fx.duration = duration;
+            var pos = new Vector3(center.x, 0.03f, center.z);
+            var rot = Quaternion.Euler(0f, yaw ?? (Random.value < 0.5f ? 0f : 45f), 0f);
             // A dark ring is drawn like the dark ripple of a piece set down (translucent onyx, no glow) and a little
             // thicker; a light one glows.
             bool dark = color.maxColorComponent < 0.15f;
             var mat = dark ? MaterialLib.Transparent(new Color(color.r, color.g, color.b, Effects.WaveAlpha)) : MaterialLib.Emissive(color, 3f);
-            if (dark) fx.widthScale = 1.5f;
-            fx.sides = new Transform[4];
-            for (int i = 0; i < 4; i++)
-                fx.sides[i] = PieceFactory.Part(PrimitiveType.Cube, go.transform, Vector3.zero, Vector3.one, mat);
+            var fx = EffectPool<SquareRingFx>.Take();
+            if (fx == null)
+            {
+                var go = new GameObject("SquareRing");
+                go.transform.position = pos;
+                go.transform.rotation = rot;
+                fx = go.AddComponent<SquareRingFx>();
+                fx.sides = new Transform[4];
+                fx.sideRenderers = new Renderer[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    fx.sides[i] = PieceFactory.FxPart(PrimitiveType.Cube, go.transform, Vector3.zero, Vector3.one, mat);
+                    fx.sideRenderers[i] = fx.sides[i].GetComponent<Renderer>();
+                }
+            }
+            else
+            {
+                fx.transform.SetPositionAndRotation(pos, rot);
+                fx.transform.localScale = Vector3.one;
+                fx.t = 0f;
+                for (int i = 0; i < 4; i++)
+                {
+                    // As Part leaves a new side until the first Update: centred, unrotated, unit size.
+                    fx.sides[i].localPosition = Vector3.zero;
+                    fx.sides[i].localRotation = Quaternion.identity;
+                    fx.sides[i].localScale = Vector3.one;
+                    fx.sideRenderers[i].sharedMaterial = mat;
+                }
+                fx.gameObject.SetActive(true);
+            }
+            fx.radius = radius;
+            fx.duration = duration;
+            fx.widthScale = dark ? 1.5f : 1f;
         }
 
         void Update()
@@ -532,7 +747,7 @@ namespace KingLastPiece
                 // Two sides run over the corners, two stop short of them: no overlap (a translucent ring stays even).
                 sides[i].localScale = new Vector3(w, 0.02f, r * 2f + (i % 2 == 0 ? w : -w));
             }
-            if (p >= 1f) Destroy(gameObject);
+            if (p >= 1f && !EffectPool<SquareRingFx>.Park(this, PoolCap)) Destroy(gameObject);
         }
     }
 
@@ -641,14 +856,26 @@ namespace KingLastPiece
     public class HitFlashFx : MonoBehaviour
     {
         const float Life = 0.13f;
+        const int PoolCap = 32;
         float size, t;
 
         public static void Spawn(Vector3 pos, Color color, float size)
         {
-            var tr = PieceFactory.Part(PrimitiveType.Sphere, null, pos, Vector3.one * 0.05f, MaterialLib.Emissive(color, 6f));
-            tr.name = "HitFlash";
-            tr.gameObject.AddComponent<HitFlashFx>().size = size;
-            Vfx.Track(tr.gameObject);
+            var mat = MaterialLib.Emissive(color, 6f);
+            var fx = EffectPool<HitFlashFx>.Take();
+            if (fx == null)
+            {
+                var tr = PieceFactory.FxPart(PrimitiveType.Sphere, null, pos, Vector3.one * 0.05f, mat);
+                tr.name = "HitFlash";
+                fx = tr.gameObject.AddComponent<HitFlashFx>();
+            }
+            else
+            {
+                Effects.Reuse(fx.transform, null, pos, Vector3.one * 0.05f, mat, default);
+                fx.t = 0f;
+            }
+            fx.size = size;
+            Vfx.Track(fx.gameObject);
         }
 
         void Update()
@@ -657,7 +884,7 @@ namespace KingLastPiece
             float p = Mathf.Clamp01(t / Life);
             float s = size * (p < 0.35f ? p / 0.35f : 1f - (p - 0.35f) / 0.65f);
             transform.localScale = new Vector3(s, s * 0.6f, s);
-            if (p >= 1f) Destroy(gameObject);
+            if (p >= 1f && !EffectPool<HitFlashFx>.Park(this, PoolCap)) Destroy(gameObject);
         }
     }
 }
@@ -666,16 +893,21 @@ namespace KingLastPiece
 {
     /// <summary>
     /// Board cracks as a URP decal (textures from Resources/Textures/Decals, baked by KING ▸ Setup ▸ Effects Assets).
-    /// Random crack image and rotation, sized to the slam, then fades out. Falls back to primitive cracks when the
-    /// decal assets are missing.
+    /// Random crack image and rotation, sized to the slam. The cracks split open outward in a few hundredths of a
+    /// second, carry a normal map (made from the crack's alpha: grooves with lit rims) and are gone about a second
+    /// later, so slams never pile marks up on the board. Falls back to primitive cracks when the decal assets are missing.
     /// </summary>
     public class CrackDecalFx : MonoBehaviour
     {
-        const float Hold = 2.2f, Fade = 0.9f, DefaultDepth = 0.24f;
+        const float Open = 0.08f, Hold = 0.45f, Fade = 0.6f, DefaultDepth = 0.24f;
+        const int PoolCap = 16;
         static readonly Dictionary<Texture2D, Material> materials = new Dictionary<Texture2D, Material>();
         static readonly int BaseMapId = Shader.PropertyToID("Base_Map");  // URP Decal shader graph property
+        static readonly int NormalMapId = Shader.PropertyToID("Normal_Map");
+        static readonly int NormalBlendId = Shader.PropertyToID("Normal_Blend");
 
         UnityEngine.Rendering.Universal.DecalProjector projector;
+        Vector3 fullSize;
         float t;
 
         /// <param name="size">Width of the crack image on the board.</param>
@@ -693,16 +925,41 @@ namespace KingLastPiece
             {
                 mat = new Material(lib.crackDecal) { name = "KLP_Crack_" + tex.name };
                 mat.SetTexture(BaseMapId, tex);
+                // Crack1_Decal → Crack1_Normal: the grooves catch the hall's light.
+                var normal = Resources.Load<Texture2D>("Textures/Decals/" + tex.name.Replace("_Decal", "_Normal"));
+                if (normal != null)
+                {
+                    mat.SetTexture(NormalMapId, normal);
+                    mat.SetFloat(NormalBlendId, 1f);
+                }
                 materials[tex] = mat;
             }
 
-            var go = new GameObject("CrackDecal");
-            go.transform.SetPositionAndRotation(new Vector3(center.x, 0f, center.z), Quaternion.Euler(90f, Random.value * 360f, 0f));
-            var fx = go.AddComponent<CrackDecalFx>();
-            var dp = go.AddComponent<UnityEngine.Rendering.Universal.DecalProjector>();
+            var pos = new Vector3(center.x, 0f, center.z);
+            var rot = Quaternion.Euler(90f, Random.value * 360f, 0f);
+            var fx = EffectPool<CrackDecalFx>.Take();
+            UnityEngine.Rendering.Universal.DecalProjector dp;
+            if (fx == null)
+            {
+                var go = new GameObject("CrackDecal");
+                go.transform.SetPositionAndRotation(pos, rot);
+                fx = go.AddComponent<CrackDecalFx>();
+                dp = go.AddComponent<UnityEngine.Rendering.Universal.DecalProjector>();
+            }
+            else
+            {
+                // Woken before its settings are written, as a new projector is enabled before them; every projector
+                // setting the effect touches is written below, the rest are never changed from the defaults.
+                fx.transform.SetPositionAndRotation(pos, rot);
+                fx.transform.localScale = Vector3.one;
+                fx.t = 0f;
+                fx.gameObject.SetActive(true);
+                dp = fx.projector;
+            }
             dp.material = mat;
             float s = size * Mathf.Lerp(0.85f, 1.15f, Random.value);
-            dp.size = new Vector3(s, s, depth);
+            fx.fullSize = new Vector3(s, s, depth);
+            dp.size = new Vector3(s * 0.7f, s * 0.7f, depth);
             dp.pivot = Vector3.zero;
             // Decal layers: the cracks land on the board squares only, never on the King or the pieces.
             dp.renderingLayerMask = WorldBuilder.BoardDecalLayer;
@@ -716,8 +973,15 @@ namespace KingLastPiece
         void Update()
         {
             t += Time.deltaTime;
-            if (projector != null) projector.fadeFactor = 1f - Mathf.Clamp01((t - Hold) / Fade);
-            if (t > Hold + Fade) Destroy(gameObject);
+            if (projector != null)
+            {
+                // Splits open outward, then fades out smoothly.
+                float open = 1f - Mathf.Pow(1f - Mathf.Clamp01(t / Open), 3f);
+                projector.size = new Vector3(fullSize.x * (0.7f + 0.3f * open), fullSize.y * (0.7f + 0.3f * open), fullSize.z);
+                float f = Mathf.Clamp01((t - Hold) / Fade);
+                projector.fadeFactor = 1f - f * f * (3f - 2f * f);
+            }
+            if (t > Hold + Fade && !EffectPool<CrackDecalFx>.Park(this, PoolCap)) Destroy(gameObject);
         }
     }
 }

@@ -26,7 +26,7 @@ namespace KingLastPiece
 
         protected override void Configure()
         {
-            DisplayName = "흑색 나이트";
+            SetDisplayName("흑색 나이트", "Black Knight");
             SetHealth(Balance.D.knight.health);
             SetRadius(0.5f);
             moveSpeed = 3f;
@@ -80,6 +80,7 @@ namespace KingLastPiece
             {
                 if (CanAttackNow)
                 {
+                    if (JointStrike.TryLead(this)) return;
                     // The knight's capture: jump from the L-square onto the King's square.
                     returnLeap = false;
                     Capture(1.05f, 0.9f);
@@ -130,15 +131,44 @@ namespace KingLastPiece
         }
 
         /// <summary>Leap onto the King's square: a cross of squares, or (Dark) the block of nine.</summary>
-        void Leap(float windup, float recover)
+        void Leap(float windup, float recover) => Leap(windup, recover, KingSquare);
+
+        void Leap(float windup, float recover, Vector2Int land)
         {
-            var land = KingSquare;
             bool block = EliteTier >= 1;
             BeginAttack(new AttackPlan
             {
                 kind = AtkKind.Leap, target = BoardSlots.Center(land), windup = windup, active = 0.55f, recover = recover,
                 damage = 16f, poise = 35f, radius = block ? 2.4f : 1.5f, squares = block ? BlockOf(land, 1) : CrossOf(land),
             });
+        }
+
+        // Joint strike: the capture leap (no chase after it), onto the King's square or the neighbouring square whose
+        // landing overlaps the partners' lines least — its squares still take the King's.
+        const float CaptureWindup = 1.05f, LeapTime = 0.55f;
+        protected override bool JointFree => Time.time >= restUntil;
+        protected override bool JointInPlace => !hopping && ReadyAtAttackSlot;
+        internal override float JointWindup => CaptureWindup * WindupScale;
+        internal override float JointTravel => LeapTime;
+        internal override void StartJoint(float windup, System.Collections.Generic.HashSet<Vector2Int> taken)
+        {
+            var king = KingSquare;
+            bool block = EliteTier >= 1;
+            Vector2Int best = king;
+            int bestOverlap = int.MaxValue;
+            foreach (var d in new[] { Vector2Int.zero, Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right })
+            {
+                var land = king + d;
+                if (!BoardSlots.OnBoard(land)) continue;
+                int overlap = 0;
+                foreach (var s in block ? BlockOf(land, 1) : CrossOf(land)) if (taken.Contains(s)) overlap++;
+                if (overlap < bestOverlap) { bestOverlap = overlap; best = land; }
+            }
+            returnLeap = false;
+            canChase = chasing = false;
+            Leap(windup / WindupScale, 0.9f, best);
+            foreach (var s in block ? BlockOf(best, 1) : CrossOf(best)) taken.Add(s);
+            cooldown = Random.Range(3.4f, 4.6f);
         }
 
         // The capture missed him (rolled or walked out): the chase follows quickly after the landing.

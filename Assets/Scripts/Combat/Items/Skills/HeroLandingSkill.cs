@@ -5,10 +5,12 @@ using UnityEngine.Rendering;
 namespace KingLastPiece
 {
     /// <summary>
-    /// 히어로 랜딩 (E skill, design doc §9): hold E to charge (up to 1 s), let go to leap to the aimed point (the screen
-    /// centre on the board, or the locked piece; at most 6 squares) and slam down: a shockwave of 400 → 800 by the charge
-    /// over 2.5 squares × the attack range. The heavy-route items apply to its charge: 기 모으기 (charge −30%, full charge
-    /// +20% damage) and 오버차지 (holding 1 s past full: ×1.5 damage, +50% leap distance, 0.4 s recovery after).
+    /// 히어로 랜딩 (E skill, design doc §9): press E to take aim - the landing marker follows the view (the screen centre
+    /// on the board, or the locked piece; at most 6 squares) while the charge builds (up to 1 s) - then a click (light
+    /// attack) or E again leaps there and slams down: a shockwave of 400 → 800 by the charge over 2.5 squares × the
+    /// attack range; cooldown 45 s. Dodge or the heavy button cancels the aim (no cooldown spent). The heavy-route items apply to its
+    /// charge: 기 모으기 (charge −30%, full charge +20% damage) and 오버차지 (aiming 0.5 s past full: ×1.8 damage, +50%
+    /// leap distance, 0.4 s recovery after).
     /// Look: the landing shadow grows while charging, white → gold → red glow, 0.1 s hit-stop on landing, the struck
     /// squares bounce up and settle and a ripple runs over the whole board.
     /// </summary>
@@ -20,22 +22,26 @@ namespace KingLastPiece
         static void Reg() => EffectHub.Register(EffectId, () => new HeroLandingSkill());
 
         const float BaseCharge = 1f, ChargeUpTime = 0.7f, ChargeUpFullBonus = 1.2f;
-        const float OverchargeHold = 1f, OverchargeDamage = 1.5f, OverchargeReach = 1.5f, OverchargeRecovery = 0.4f;
+        const float OverchargeHold = 0.5f, OverchargeDamage = 1.8f, OverchargeReach = 1.5f, OverchargeRecovery = 0.4f;
         const float MinDamage = 400f, MaxDamage = 800f, RadiusSquares = 2.5f, MaxLeapSquares = 6f;
         const float LeapTimeMin = 0.45f, LeapTimePerReach = 0.2f, Recovery = 0.3f, SlamStagger = 60f;
         const float ShadowMin = 0.35f, ShadowMax = 1.3f, RimEvery = 0.45f, ChargeLimit = 30f;
+        /// <summary>[제안 - 개발 기본값] Darkness of the landing shadow (the normal-mode disc's alpha).</summary>
+        const float ShadowDarkness = 0.55f;
         const int HitFx = 8;
 
         static readonly Color Gold = new Color(1f, 0.78f, 0.3f);
         static readonly List<EnemyBase> scratch = new List<EnemyBase>();
 
-        public override float Cooldown => 10f;
+        public override float Cooldown => 45f;
 
         // Charge
         bool charging, fullFeedback;
-        float chargeSeconds, rimTimer, sparkTimer;
+        float chargeSeconds, rimTimer;
         Vector3 target;
         Transform shadow, area;
+        RushPreviewFx targetMarker;
+        GroundMarker shadowMarker;
         static Material shadowMat, areaMat, areaOverMat;
 
         // Leap
@@ -45,24 +51,21 @@ namespace KingLastPiece
 
         GameManager Game => GameManager.Instance;
         float ChargeTime => BaseCharge * (P.Has("charge_up") ? ChargeUpTime : 1f);
-        float SlamRadius => RadiusSquares * GameManager.TileSize * P.EffectiveStats.attackRange;
+        float SlamRadius => RadiusSquares * GameManager.TileSize * P.AttackRange;
         bool CanOvercharge => P.Has("overcharge");
 
         public override void OnPressed()
         {
-            if (charging || leaping || !P.CanStartAction || !Ready) return;
+            // Aiming already: E again confirms.
+            if (charging) { Release(); return; }
+            if (leaping || !P.CanStartAction || !Ready) return;
             charging = true;
             fullFeedback = false;
             chargeSeconds = 0f;
-            rimTimer = sparkTimer = 0f;
+            rimTimer = 0f;
             P.BeginExternalAction(ChargeLimit, true, true, ChargeTick, ChargeEnd);
             Sfx.Play("ATK_Stomp_Charge", P.FlatPos);
             ShowMarker();
-        }
-
-        public override void OnReleased()
-        {
-            if (charging) Release();
         }
 
         void ChargeTick(float t)
@@ -91,20 +94,17 @@ namespace KingLastPiece
                 fullFeedback = true;
                 Sfx.Play("PL_Dodge_Recharge", P.FlatPos);
                 P.Flash(Gold * 1.5f, 0.1f);
-                Effects.Shockwave(P.FlatPos, 1.6f, Gold, 0.3f);
-                Effects.Sparks(P.transform.position + Vector3.up * 1.4f, Gold, 14, 5f);
+                ItemVfx.Shockwave(P.FlatPos, 1.6f, Gold, 0.3f);
                 Game.Rig.Kick(0.15f);
             }
-            sparkTimer -= Game.PlayerDeltaTime;
-            if (sparkTimer <= 0f)
-            {
-                sparkTimer = over > 0f ? 0.05f : 0.12f;
-                Vector3 around = Quaternion.Euler(0f, Random.value * 360f, 0f) * Vector3.forward * Random.Range(0.35f, 0.8f);
-                Effects.Sparks(P.FlatPos + around + Vector3.up * 0.1f, glow, over > 0f ? 3 : 1, 2.5f + 3f * lv);
-                if (over > 0f) RangedFx.Bolt(P.transform.position + Vector3.up * Random.Range(0.4f, 2f), P.FlatPos + around * 2f, 0.12f);
-            }
 
-            if (!GameInput.ESkillHeld || over >= 1f) Release();
+            // Confirm with a click (E again is OnPressed); dodge or the heavy button backs out without spending it.
+            if (GameInput.LightAttack) { Release(); return; }
+            if (GameInput.Dodge || GameInput.HeavyAttack)
+            {
+                Sfx.Play("UI_Back", P.FlatPos);
+                P.EndExternalAction();
+            }
         }
 
         /// <summary>The charge ended without a release (hit, or the round ended).</summary>
@@ -163,7 +163,7 @@ namespace KingLastPiece
 
             Sfx.Play("ATK_Stomp_Jump", leapFrom);
             Vfx.StepDust(leapFrom, -P.transform.forward);
-            Effects.Shockwave(leapFrom, 1.2f + level, Vfx.Accent, 0.3f);
+            ItemVfx.Shockwave(leapFrom, 1.2f + level, Vfx.Accent, 0.3f);
             Game.Rig.Surge(0.5f);
         }
 
@@ -173,16 +173,13 @@ namespace KingLastPiece
             float p = Mathf.Clamp01(t / leapTime);
             if (!landed)
             {
+                if (targetMarker != null) UpdateMarker(level, overcharged);
                 // Rise fast, hang, then drop hard: the flat path eases in and out, the height is a parabola.
                 float s = p * p * (3f - 2f * p);
                 P.transform.position = Vector3.Lerp(leapFrom, leapTo, s);
                 P.SetPose(BodyPose.P(tilt: 18f * Mathf.Sin(p * Mathf.PI), flip: 360f * s, lift: height * 4f * p * (1f - p)));
-                if (shadow != null)
-                {
-                    // The shadow tightens as he comes down.
-                    float r = Mathf.Lerp(ShadowMax, ShadowMin, p);
-                    shadow.localScale = new Vector3(r * 2f, 0.005f, r * 2f);
-                }
+                // The shadow tightens as he comes down.
+                PlaceShadow(Mathf.Lerp(ShadowMax, ShadowMin, p), overcharged);
                 if (p >= 1f) Land();
                 return;
             }
@@ -224,8 +221,13 @@ namespace KingLastPiece
             Vfx.GroundImpact(c, r, 1.5f);
             Vfx.Dust(c, r);
             CrackDecalFx.Spawn(c, r * 1.2f, 1f);
-            Effects.Shockwave(c, r, overcharged ? Vfx.Ember : Vfx.Accent, 0.45f);
-            Effects.Sparks(c + Vector3.up * 0.3f, overcharged ? Vfx.Ember : Vfx.Accent, 24, 9f);
+            if (ItemVfx.Enabled)
+                ItemVfx.Blast(c, r, overcharged ? Vfx.Ember : Vfx.Accent, 0.45f);
+            else
+            {
+                Effects.Shockwave(c, r, overcharged ? Vfx.Ember : Vfx.Accent, 0.45f);
+                Effects.Sparks(c + Vector3.up * 0.3f, overcharged ? Vfx.Ember : Vfx.Accent, 24, 9f);
+            }
             // The struck squares bounce up and settle; a gentler wave runs over the whole board.
             BoardFx.Ripple(c, r, 1.6f);
             BoardFx.Ripple(c, GameManager.BoardHalf * 2.5f, 0.5f);
@@ -247,8 +249,14 @@ namespace KingLastPiece
             if (shadowMat == null) shadowMat = MaterialLib.Transparent(new Color(0f, 0f, 0f, 0.55f));
             if (areaMat == null) areaMat = MaterialLib.Transparent(new Color(1f, 0.97f, 0.9f, 0.12f), Vfx.Accent * 0.25f);
             if (areaOverMat == null) areaOverMat = MaterialLib.Transparent(new Color(1f, 0.3f, 0.1f, 0.16f), Vfx.Ember * 0.4f);
-            if (area == null) area = Disc("Hero Landing Area", areaMat);
-            if (shadow == null) shadow = Disc("Hero Landing Shadow", shadowMat);
+            if (Game.MusouItems)
+            {
+                if (targetMarker == null) targetMarker = RushPreviewFx.Create();
+                // 무쌍: a soft shadow pool with a lit rim instead of the flat black disc.
+                if (shadowMarker == null) shadowMarker = GroundMarker.Create("Hero Landing Shadow");
+            }
+            else if (area == null) area = Disc("Hero Landing Area", areaMat);
+            if (shadow == null && shadowMarker == null) shadow = Disc("Hero Landing Shadow", shadowMat);
         }
 
         static Transform Disc(string name, Material mat)
@@ -262,29 +270,44 @@ namespace KingLastPiece
 
         void UpdateMarker(float lv, bool over)
         {
-            if (area == null || shadow == null) return;
+            if (shadow == null && shadowMarker == null) return;
             float r = SlamRadius;
-            area.position = new Vector3(target.x, 0.035f, target.z);
-            area.localScale = new Vector3(r * 2f, 0.005f, r * 2f);
-            var mr = area.GetComponent<Renderer>();
-            if (mr != null) mr.sharedMaterial = over ? areaOverMat : areaMat;
-            float s = Mathf.Lerp(ShadowMin, ShadowMax, lv);
-            shadow.position = new Vector3(target.x, 0.045f, target.z);
-            shadow.localScale = new Vector3(s * 2f, 0.005f, s * 2f);
+            if (targetMarker != null) targetMarker.ShowTarget(target, r, lv, over);
+            if (area != null)
+            {
+                area.position = new Vector3(target.x, 0.035f, target.z);
+                area.localScale = new Vector3(r * 2f, 0.005f, r * 2f);
+                var mr = area.GetComponent<Renderer>();
+                if (mr != null) mr.sharedMaterial = over ? areaOverMat : areaMat;
+            }
+            PlaceShadow(Mathf.Lerp(ShadowMin, ShadowMax, lv), over);
 
             rimTimer -= Game.PlayerDeltaTime;
             if (rimTimer <= 0f)
             {
                 rimTimer = RimEvery;
-                Effects.Shockwave(target, r, over ? Vfx.Ember : Vfx.Accent, 0.35f);
+                ItemVfx.Shockwave(target, r, over ? Vfx.Ember : Vfx.Accent, 0.35f);
             }
+        }
+
+        /// <summary>The landing shadow at the target, <paramref name="r"/> m in radius (rim gold, ember when overcharged).</summary>
+        void PlaceShadow(float r, bool over)
+        {
+            if (shadowMarker != null) shadowMarker.ShowShadow(target, r, over ? Vfx.Ember : Gold, ShadowDarkness, 0f);
+            if (shadow == null) return;
+            shadow.position = new Vector3(target.x, 0.045f, target.z);
+            shadow.localScale = new Vector3(r * 2f, 0.005f, r * 2f);
         }
 
         void HideMarker()
         {
+            if (targetMarker != null) Object.Destroy(targetMarker.gameObject);
+            targetMarker = null;
             if (area != null) Object.Destroy(area.gameObject);
             if (shadow != null) Object.Destroy(shadow.gameObject);
+            if (shadowMarker != null) Object.Destroy(shadowMarker.gameObject);
             area = shadow = null;
+            shadowMarker = null;
         }
 
         public override bool HudGauge(out float fill01, out string label, out Color color)
@@ -293,7 +316,7 @@ namespace KingLastPiece
             bool full = chargeSeconds >= time;
             float over = full && CanOvercharge ? Mathf.Clamp01((chargeSeconds - time) / OverchargeHold) : 0f;
             fill01 = over > 0f ? over : Mathf.Clamp01(chargeSeconds / time);
-            label = over > 0f ? "오버차지" : "히어로 랜딩";
+            label = over > 0f ? Loc.T("오버차지", "Overcharge") : Loc.T("히어로 랜딩", "Hero Landing");
             color = over > 0f ? Vfx.Ember : full ? Gold : Vfx.Accent;
             return charging;
         }

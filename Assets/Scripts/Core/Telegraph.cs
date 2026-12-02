@@ -37,7 +37,7 @@ namespace KingLastPiece
             public Vector2Int square;
             public Vector2Int grow;   // zero: fill grows from the centre; else it grows from the edge facing -grow toward grow
             public float delay, span = 1f;   // the share of the wind-up before this square starts filling, and how long it fills
-            public Transform fill;
+            public Transform root, background, fill;
             public Transform[] edges;
         }
 
@@ -64,6 +64,15 @@ namespace KingLastPiece
         Vector3 routeStart, routeDir;
         float routeLength = -1f;
         Material baseMat, fillMat, ghostMat;
+        // ---- reuse (Release / Create): a released warning keeps its parts hidden and lays them out again, exactly as a
+        // new one would build them, the next time a warning of any kind is made.
+        static readonly Stack<Telegraph> pool = new Stack<Telegraph>();
+        bool released;
+        readonly Stack<Cell> spareOutlined = new Stack<Cell>(), sparePlain = new Stack<Cell>();
+        readonly Stack<Transform> spareDots = new Stack<Transform>();
+        readonly List<Transform> safeRoots = new List<Transform>();
+        static Material BaseTemplate => MaterialLib.Transparent(new Color(0.85f, 0.06f, 0.03f, 0.2f), new Color(0.25f, 0.02f, 0f));
+        static Material FillTemplate => MaterialLib.Transparent(new Color(1f, 0.1f, 0.04f, 0.5f), new Color(0.9f, 0.08f, 0.02f));
         // Tinted outline and route-dot materials (see Tint); null: the shared red ones. Not field initializers: making a
         // material loads its template, which Unity forbids while the component is being constructed.
         Material edgeMat, dotMat;
@@ -98,17 +107,37 @@ namespace KingLastPiece
             t.length = Mathf.Max(0.3f, length);
             t.stripWidth = width;
             var root = t.cellRoot;
-            t.stripBase = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.baseMat);
-            t.stripFill = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.fillMat);
-            t.stripFront = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge);
-            t.stripRails = new[]
+            if (t.stripBase == null)
             {
-                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
-                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
-                PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
-            };
-            foreach (var r in root.GetComponentsInChildren<Renderer>()) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                t.stripBase = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.baseMat);
+                t.stripFill = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.fillMat);
+                t.stripFront = PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge);
+                t.stripRails = new[]
+                {
+                    PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
+                    PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
+                    PieceFactory.Part(PrimitiveType.Cube, root, Vector3.zero, Vector3.one, t.Edge),
+                };
+                foreach (var r in root.GetComponentsInChildren<Renderer>()) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
+            else
+            {
+                // Reused: back to the state the lines above leave new parts in.
+                ResetPart(t.stripBase, t.baseMat);
+                ResetPart(t.stripFill, t.fillMat);
+                ResetPart(t.stripFront, t.Edge);
+                foreach (var rail in t.stripRails) ResetPart(rail, t.Edge);
+            }
             return t;
+        }
+
+        static void ResetPart(Transform part, Material mat)
+        {
+            part.localPosition = Vector3.zero;
+            part.localRotation = Quaternion.identity;
+            part.localScale = Vector3.one;
+            part.GetComponent<Renderer>().sharedMaterial = mat;
+            part.gameObject.SetActive(true);
         }
 
         void UpdateStrip(float p, bool white)
@@ -229,6 +258,7 @@ namespace KingLastPiece
             {
                 var root = new GameObject("Safe " + BoardSlots.Name(s)).transform;
                 root.SetParent(t.routeRoot, false);
+                t.safeRoots.Add(root);
                 Vector3 c = BoardSlots.Center(s) + Vector3.up * 0.04f;
                 PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(0f, 0f, h), new Vector3(size + w, 0.014f, w), SafeMat);
                 PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(0f, 0f, h), new Vector3(size + w, 0.014f, w), SafeMat);
@@ -241,16 +271,82 @@ namespace KingLastPiece
 
         static Telegraph Create(string name, Kind kind, float windup)
         {
-            var t = new GameObject(name).AddComponent<Telegraph>();
+            Telegraph t = null;
+            while (pool.Count > 0 && t == null) t = pool.Pop();   // destroyed with their scene: skipped
+            if (t == null)
+            {
+                t = new GameObject(name).AddComponent<Telegraph>();
+                t.baseMat = new Material(BaseTemplate);
+                t.fillMat = new Material(FillTemplate);
+                t.cellRoot = new GameObject("Squares").transform;
+                t.cellRoot.SetParent(t.transform, false);
+                t.routeRoot = new GameObject("Route").transform;
+                t.routeRoot.SetParent(t.transform, false);
+            }
+            else
+            {
+                t.name = name;
+                t.released = false;
+                t.gameObject.SetActive(true);
+            }
             t.kind = kind;
             t.windup = Mathf.Max(0.05f, windup);
-            t.baseMat = new Material(MaterialLib.Transparent(new Color(0.85f, 0.06f, 0.03f, 0.2f), new Color(0.25f, 0.02f, 0f)));
-            t.fillMat = new Material(MaterialLib.Transparent(new Color(1f, 0.1f, 0.04f, 0.5f), new Color(0.9f, 0.08f, 0.02f)));
-            t.cellRoot = new GameObject("Squares").transform;
-            t.cellRoot.SetParent(t.transform, false);
-            t.routeRoot = new GameObject("Route").transform;
-            t.routeRoot.SetParent(t.transform, false);
             return t;
+        }
+
+        /// <summary>
+        /// Takes the warning off the board (instead of destroying it) and keeps it for the next one. Callers drop their
+        /// reference afterwards, as they did after destroying it.
+        /// </summary>
+        public void Release()
+        {
+            if (released || this == null) return;
+            released = true;
+            gameObject.SetActive(false);
+            RecycleCells();
+            squares.Clear();
+            ClearDots();
+            foreach (var r in safeRoots) if (r != null) Destroy(r.gameObject);
+            safeRoots.Clear();
+            if (ghost != null) Destroy(ghost.gameObject);
+            ghost = null;
+            if (ghostMat != null) Destroy(ghostMat);
+            ghostMat = null;
+            if (stripBase != null)
+            {
+                stripBase.gameObject.SetActive(false);
+                stripFill.gameObject.SetActive(false);
+                stripFront.gameObject.SetActive(false);
+                foreach (var rail in stripRails) rail.gameObject.SetActive(false);
+            }
+            // Every field a new warning starts with.
+            progress = 0f;
+            impactIn = float.PositiveInfinity;
+            start = dir = center = Vector3.zero;
+            length = stripWidth = 0f;
+            routeStart = routeDir = Vector3.zero;
+            routeLength = -1f;
+            edgeMat = dotMat = null;
+            // Tint and the fill's alpha change only these two colours.
+            RestoreColours(baseMat, BaseTemplate);
+            RestoreColours(fillMat, FillTemplate);
+            pool.Push(this);
+        }
+
+        static void RestoreColours(Material m, Material template)
+        {
+            m.SetColor("_BaseColor", template.GetColor("_BaseColor"));
+            if (m.HasProperty("_EmissionColor")) m.SetColor("_EmissionColor", template.GetColor("_EmissionColor"));
+        }
+
+        void RecycleCells()
+        {
+            foreach (var c in cells)
+            {
+                c.root.gameObject.SetActive(false);
+                (c.edges.Length > 0 ? spareOutlined : sparePlain).Push(c);
+            }
+            cells.Clear();
         }
 
         static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
@@ -388,42 +484,74 @@ namespace KingLastPiece
 
             squares.Clear();
             squares.AddRange(wanted);
-            foreach (Transform c in cellRoot) Destroy(c.gameObject);
-            cells.Clear();
+            RecycleCells();
             bool outlines = squares.Count <= OutlineLimit;
             foreach (var s in squares) cells.Add(BuildCell(s, outlines));
         }
 
         Cell BuildCell(Vector2Int s, bool outlines = true)
         {
+            Vector3 c0 = BoardSlots.Center(s);
+            float size = Tile * 0.96f;
+            float h = size * 0.5f, w = 0.06f;
+            Vector3 c = c0 + Vector3.up * 0.036f;
+            var spare = outlines ? spareOutlined : sparePlain;
+            if (spare.Count > 0)
+            {
+                // A kept square: every part back where (and as) a new one is built below.
+                var cell = spare.Pop();
+                cell.square = s;
+                cell.grow = Vector2Int.zero;
+                cell.delay = 0f;
+                cell.span = 1f;
+                cell.root.name = BoardSlots.Name(s);
+                Place(cell.background, c0 + Vector3.up * 0.022f, new Vector3(size, 0.01f, size), baseMat);
+                Place(cell.fill, c0 + Vector3.up * 0.028f, new Vector3(0.001f, 0.01f, 0.001f), fillMat);
+                if (outlines)
+                {
+                    Place(cell.edges[0], c + new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), Edge);
+                    Place(cell.edges[1], c - new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), Edge);
+                    Place(cell.edges[2], c + new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), Edge);
+                    Place(cell.edges[3], c - new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), Edge);
+                }
+                cell.root.gameObject.SetActive(true);
+                return cell;
+            }
             // The cell root stays at the origin: its parts are placed in world coordinates.
             var root = new GameObject(BoardSlots.Name(s)).transform;
             root.SetParent(cellRoot, false);
-            Vector3 c0 = BoardSlots.Center(s);
-            float size = Tile * 0.96f;
-            PieceFactory.Part(PrimitiveType.Cube, root, c0 + Vector3.up * 0.022f, new Vector3(size, 0.01f, size), baseMat);
-            var cell = new Cell
+            var made = new Cell
             {
                 square = s,
+                root = root,
+                background = PieceFactory.Part(PrimitiveType.Cube, root, c0 + Vector3.up * 0.022f, new Vector3(size, 0.01f, size), baseMat),
                 fill = PieceFactory.Part(PrimitiveType.Cube, root, c0 + Vector3.up * 0.028f, new Vector3(0.001f, 0.01f, 0.001f), fillMat),
                 edges = new Transform[outlines ? 4 : 0],
             };
-            if (!outlines) return cell;
-            float h = size * 0.5f, w = 0.06f;
-            Vector3 c = c0 + Vector3.up * 0.036f;
-            cell.edges[0] = PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), Edge);
-            cell.edges[1] = PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), Edge);
-            cell.edges[2] = PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), Edge);
-            cell.edges[3] = PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), Edge);
-            foreach (var e in cell.edges) e.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            return cell;
+            if (!outlines) return made;
+            made.edges[0] = PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), Edge);
+            made.edges[1] = PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(0f, 0f, h), new Vector3(size + w, 0.012f, w), Edge);
+            made.edges[2] = PieceFactory.Part(PrimitiveType.Cube, root, c + new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), Edge);
+            made.edges[3] = PieceFactory.Part(PrimitiveType.Cube, root, c - new Vector3(h, 0f, 0f), new Vector3(w, 0.012f, size + w), Edge);
+            foreach (var e in made.edges) e.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            return made;
+        }
+
+        /// <summary>A kept part laid out as <see cref="PieceFactory.Part"/> lays out a new one (no rotation).</summary>
+        static void Place(Transform part, Vector3 pos, Vector3 scale, Material mat, Vector3 euler = default)
+        {
+            part.localPosition = pos;
+            part.localRotation = Quaternion.Euler(euler);
+            part.localScale = scale;
+            part.GetComponent<Renderer>().sharedMaterial = mat;
         }
 
         // ---------------------------------------------------------------- dotted route
 
         void ClearDots()
         {
-            foreach (var d in dots) if (d != null) Destroy(d.gameObject);
+            foreach (var d in dots)
+                if (d != null) { d.gameObject.SetActive(false); spareDots.Push(d); }
             dots.Clear();
         }
 
@@ -432,9 +560,20 @@ namespace KingLastPiece
         {
             float len = (b - a).magnitude;
             Vector3 step = len > 0.001f ? (b - a) / len : Vector3.forward;
+            var euler = new Vector3(0f, 45f, 0f);
+            var scale = new Vector3(0.13f, 0.012f, 0.13f);
             for (float s = 0f; s <= len + 0.001f; s += 0.4f)
-                dots.Add(PieceFactory.Part(PrimitiveType.Cube, routeRoot, a + step * s + Vector3.up * 0.05f,
-                    new Vector3(0.13f, 0.012f, 0.13f), Dot, new Vector3(0f, 45f, 0f)));
+            {
+                Vector3 pos = a + step * s + Vector3.up * 0.05f;
+                if (spareDots.Count > 0)
+                {
+                    var dot = spareDots.Pop();
+                    Place(dot, pos, scale, Dot, euler);
+                    dot.gameObject.SetActive(true);
+                    dots.Add(dot);
+                }
+                else dots.Add(PieceFactory.Part(PrimitiveType.Cube, routeRoot, pos, scale, Dot, euler));
+            }
         }
 
         /// <summary>The knight's L: the long leg first, then the short one.</summary>

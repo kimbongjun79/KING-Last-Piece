@@ -22,7 +22,7 @@ namespace KingLastPiece
             var g = GameManager.Instance;
             var p = g != null ? g.Player : null;
             if (p == null) return;
-            bool want = g.IsEndless;
+            bool want = g.MusouItems;
             bool has = p.Hub.Has(PowerFeedback.EffectId);
             if (want && !has) p.Hub.Add(PowerFeedback.EffectId);
             else if (!want && has) p.Hub.Remove(PowerFeedback.EffectId);

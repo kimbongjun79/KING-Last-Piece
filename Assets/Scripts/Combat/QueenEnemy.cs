@@ -6,19 +6,20 @@ namespace KingLastPiece
     /// <summary>
     /// The Black Queen (boss). Numbers of her patterns: balance sheet <c>queenPatterns</c>.
     /// <para>
-    /// Picked by where the King is, not by chance: the check when he is within two squares (her eight lines end to end,
-    /// then at once every other square); chasing charges when she stands on his line (four charges, each stopping a little
-    /// past him and re-aimed at him); otherwise, taking turns, checkmate (the eight lines through his square) and the rain
-    /// of squares (three waves around him). At half health the two board-wide patterns join in, taking turns at most every
+    /// Picked by where the King is, never the same pattern twice in a row (random among the ones that fit): the check
+    /// when he is within two squares (her eight lines end to end, then at once every other square); chasing charges when
+    /// she stands on his line (four charges, each stopping a little past him and re-aimed at him); and wherever he is,
+    /// checkmate (the eight lines through his square) and the rain of squares (three waves around him). At half health
+    /// the two board-wide patterns join in, taking turns at most every
     /// 18 s: the purge (off the board, everything but two random squares) and the line sweep (off the board, its lines one
     /// after another, then its diagonals one after another); after either she leaps back in onto the King.
     /// </para>
     /// <para>
-    /// The Dark queen (tier II) runs the same patterns, strengthened: a third step to the check (her lines again — or a
-    /// feint: the same warning faintly violet while phantoms charge along the King's rank and file), five chasing charges
-    /// and a slam where the last one stopped, four waves of rain (the last always on his square), a two-step purge (two
-    /// neighbouring safe squares, then one of them struck too), a cross sweep (a rank and a file at once). Her far
-    /// patterns take turns with a third, the fork: a leap onto his cross, then phantoms down both diagonals on his side.
+    /// The Dark queen (tier II) runs the same patterns, strengthened: a third step to the check (her lines again), five
+    /// chasing charges and a slam where the last one stopped, four waves of rain (the last always on his square), a
+    /// two-step purge (two neighbouring safe squares, then one of them struck too), a cross sweep (a rank and a file at
+    /// once), and one more pattern among the rest, the fork: a leap onto his cross, then phantoms down both diagonals on
+    /// his side.
     /// At half health she also calls pawns.
     /// </para>
     /// </summary>
@@ -37,18 +38,21 @@ namespace KingLastPiece
         /// <summary>The steps still to come in the current pattern (check, purge, line sweep, fork).</summary>
         readonly Queue<System.Action> steps = new Queue<System.Action>();
         float lateReadyAt, unaligned;
-        int farTurn;
+        /// <summary>The queen's ordinary patterns: the next one is never the same as the last.</summary>
+        enum Pattern { None, Check, Chase, Checkmate, Rain, Fork }
+        Pattern lastPattern;
+        readonly List<Pattern> choices = new List<Pattern>(5);
         bool lastLateWasPurge;
         const float HangLift = 2.2f;
-        /// <summary>Phantoms of the check's feint: their speed and the width of their path.</summary>
-        const float FeintPhantomSpeed = 22f, PhantomRadius = 0.9f;
+        /// <summary>Width of the fork's phantom paths.</summary>
+        const float PhantomRadius = 0.9f;
 
         static QueenPatternBalance Q => Balance.D.queenPatterns;
         bool Dark => EliteTier >= 1;
 
         protected override void Configure()
         {
-            DisplayName = "흑색 여왕";
+            SetDisplayName("흑색 여왕", "Black Queen");
             IsBoss = true;
             SetHealth(Balance.D.queen.health);
             SetRadius(0.75f);
@@ -73,10 +77,12 @@ namespace KingLastPiece
                 {
                     // Two pawns in the classic game; in the endless mode more and stronger pieces as the bosses go on.
                     Sfx.Play("QUEEN_Summon", transform.position);
-                    Game.ShowBanner(Game.IsEndless && Game.Round >= 20 ? "여왕이 군대를 부른다" : "여왕이 폰을 부른다");
+                    Game.ShowBanner(Game.IsEndless && Game.Round >= 20
+                        ? Loc.T("여왕이 군대를 부른다", "The Queen calls her army")
+                        : Loc.T("여왕이 폰을 부른다", "The Queen calls her Pawns"));
                     Game.SummonFor(this);
                 }
-                else Game.ShowBanner("여왕이 분노한다");
+                else Game.ShowBanner(Loc.T("여왕이 분노한다", "The Queen is enraged"));
                 lateReadyAt = Time.time + 2f;
                 cooldown = 1.2f;
                 return;
@@ -103,10 +109,7 @@ namespace KingLastPiece
                     if (lastLateWasPurge) Purge();
                     else LineSweep();
                 }
-                else if (ring <= 2) Check();
-                else if (aligned) ChasingDashes();
-                else if (unaligned >= 1.2f) FarPattern();
-                else acted = false;
+                else acted = PickPattern(ring, aligned);
 
                 if (acted)
                 {
@@ -127,13 +130,36 @@ namespace KingLastPiece
             dashFinisher = chasing = false;
         }
 
-        /// <summary>Off his lines for a while: the attacks that come to him wherever he is, taking turns (the Dark queen adds the fork).</summary>
-        void FarPattern()
+        /// <summary>
+        /// An ordinary pattern for where the King is, never the one she just used (so she doesn't repeat her lines-then-board
+        /// strike while he stays close): close (2 squares) her check, on her line the chasing charges, and anywhere the
+        /// checkmate, the rain and (Dark) the fork; picked at random among the fitting ones. False: nothing fits yet.
+        /// </summary>
+        bool PickPattern(int ring, bool aligned)
         {
-            int turn = farTurn++ % (Dark ? 3 : 2);
-            if (turn == 0) BeginAttack(CheckmatePlan());
-            else if (turn == 1) RainOfSquares();
-            else Fork();
+            bool far = unaligned >= 1.2f;
+            choices.Clear();
+            if (ring <= 2) choices.Add(Pattern.Check);
+            if (aligned) choices.Add(Pattern.Chase);
+            if (ring <= 2 || aligned || far)
+            {
+                choices.Add(Pattern.Checkmate);
+                choices.Add(Pattern.Rain);
+                if (Dark) choices.Add(Pattern.Fork);
+            }
+            choices.Remove(lastPattern);
+            if (choices.Count == 0) return false;
+            var pick = choices[Random.Range(0, choices.Count)];
+            lastPattern = pick;
+            switch (pick)
+            {
+                case Pattern.Check: Check(); break;
+                case Pattern.Chase: ChasingDashes(); break;
+                case Pattern.Checkmate: BeginAttack(CheckmatePlan()); break;
+                case Pattern.Rain: RainOfSquares(); break;
+                default: Fork(); break;
+            }
+            return true;
         }
 
         /// <summary>Lab: start one pattern now (0 check, 1 chasing charges, 2 rain, 3 purge, 4 line sweep, 5 fork, 6 checkmate).</summary>
@@ -208,7 +234,7 @@ namespace KingLastPiece
         /// <summary>The eight lines through the King's square: a knight's step takes him off all of them.</summary>
         AttackPlan CheckmatePlan()
         {
-            Game.ShowBanner("체크메이트");
+            Game.ShowBanner(Loc.T("체크메이트", "CHECKMATE"));
             return new AttackPlan
             {
                 kind = AtkKind.Zone, target = BoardSlots.Center(KingSquare), windup = Q.checkmateWindup, active = 0.12f, recover = 1.0f,
@@ -218,7 +244,7 @@ namespace KingLastPiece
 
         // ---------------------------------------------------------------- check
 
-        /// <summary>Her eight lines end to end; at once after, every square not on them; Dark: then her lines again (or the feint).</summary>
+        /// <summary>Her eight lines end to end; at once after, every square not on them; Dark: then her lines again.</summary>
         void Check()
         {
             var me = MySquare;
@@ -244,32 +270,14 @@ namespace KingLastPiece
             });
         }
 
-        /// <summary>
-        /// Dark check, third step: her eight lines again. Or (sheet chance) the feint: the same warning, faintly violet,
-        /// striking nothing, while phantoms charge from the far edges along the King's rank and file.
-        /// </summary>
+        /// <summary>Dark check, third step: her eight lines again.</summary>
         void CheckThird(Vector2Int[] lines)
         {
-            float windup = Q.darkCheckThirdWindup;
-            if (Random.value >= Q.darkCheckFeintChance)
+            BeginAttack(new AttackPlan
             {
-                BeginAttack(new AttackPlan
-                {
-                    kind = AtkKind.Zone, windup = windup, active = 0.12f, recover = 1.2f,
-                    damage = Q.darkCheckThirdDamage, poise = 45f, squares = lines,
-                });
-                return;
-            }
-            var king = KingSquare;
-            int n = BoardSlots.Size;
-            var fromRank = new Vector2Int(king.x >= n / 2 ? 0 : n - 1, king.y);
-            var fromFile = new Vector2Int(king.x, king.y >= n / 2 ? 0 : n - 1);
-            PhantomCharges(new[] { fromRank }, new Vector3(Mathf.Sign(king.x - fromRank.x), 0f, 0f), windup, FeintPhantomSpeed,
-                Q.darkCheckThirdDamage, 45f, PhantomRadius);
-            PhantomCharges(new[] { fromFile }, new Vector3(0f, 0f, Mathf.Sign(king.y - fromFile.y)), windup, FeintPhantomSpeed,
-                Q.darkCheckThirdDamage, 45f, PhantomRadius);
-            float reach = Mathf.Min(Mathf.Abs(king.x - fromRank.x), Mathf.Abs(king.y - fromFile.y)) * GameManager.TileSize;
-            BeginPhantomZone(new AttackPlan { windup = windup, recover = 1.2f, squares = lines }, reach, FeintPhantomSpeed, true);
+                kind = AtkKind.Zone, windup = Q.darkCheckThirdWindup, active = 0.12f, recover = 1.2f,
+                damage = Q.darkCheckThirdDamage, poise = 45f, squares = lines,
+            });
         }
 
         // ---------------------------------------------------------------- fork (Dark)
@@ -278,7 +286,7 @@ namespace KingLastPiece
         void Fork()
         {
             var land = KingSquare;
-            Game.ShowBanner("포크");
+            Game.ShowBanner(Loc.T("포크", "Fork"));
             steps.Enqueue(ForkPhantoms);
             BeginAttack(new AttackPlan
             {
@@ -345,7 +353,7 @@ namespace KingLastPiece
                 }
             }
             var strikes = all.FindAll(s => !safe.Contains(s));
-            Game.ShowBanner("여왕의 숙청 — 하얀 칸으로!");
+            Game.ShowBanner(Loc.T("여왕의 숙청 — 하얀 칸으로!", "Queen's Purge — Get to a white square!"));
             if (Dark)
             {
                 var keep = safe[Random.Range(0, safe.Count)];
@@ -415,7 +423,7 @@ namespace KingLastPiece
                 diagonals.Add(line.ToArray());
             }
 
-            Game.ShowBanner("여왕의 행진 — 지나간 줄로!");
+            Game.ShowBanner(Loc.T("여왕의 행진 — 지나간 줄로!", "Queen's March — Into the swept lines!"));
             for (int i = 1; i < lines.Count; i++)
             {
                 var line = lines[i];
@@ -473,6 +481,9 @@ namespace KingLastPiece
             ModelLift = HangLift;
         }
 
+        /// <summary>Normal mode: the least time (before the cooldown multiplier) between the end of one pattern and the next.</summary>
+        const float PatternBreather = 1.2f;
+
         protected override bool ContinueCombo()
         {
             offLeaving = false;
@@ -505,6 +516,9 @@ namespace KingLastPiece
                 chasing = false;
                 restUntil = Time.time + Q.dashRest;
             }
+            // Normal mode: a breather after every pattern (her cooldown starts with the pattern and often runs out
+            // during a long one) [제안 - 개발 기본값].
+            if (!Game.IsEndless) cooldown = Mathf.Max(cooldown, PatternBreather);
             return false;
         }
     }

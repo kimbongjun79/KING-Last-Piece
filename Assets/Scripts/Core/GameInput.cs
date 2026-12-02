@@ -9,10 +9,18 @@ namespace KingLastPiece
     /// </summary>
     public static class GameInput
     {
+        // Automation shares the real input path, including item-specific hold/release handling.
+        public static bool BotEnabled;
+        public static Vector2 BotMove;
+        /// <summary>Automation's camera turn this frame (degrees, like <see cref="Look"/>).</summary>
+        public static Vector2 BotLook;
+        public static bool BotLight, BotHeavy, BotDodge, BotSkill;
+        static bool BotActive => BotEnabled && GameManager.Instance != null && GameManager.Instance.IsEndless;
         public static Vector2 Move
         {
             get
             {
+                if (BotActive) return BotMove;
                 Vector2 v = Vector2.zero;
                 var kb = Keyboard.current;
                 if (kb != null)
@@ -37,6 +45,7 @@ namespace KingLastPiece
         {
             get
             {
+                if (BotActive) return BotLook;
                 Vector2 v = Vector2.zero;
                 var m = Mouse.current;
                 if (m != null && Cursor.lockState == CursorLockMode.Locked)
@@ -49,23 +58,27 @@ namespace KingLastPiece
         }
 
         public static bool LightAttack =>
+            BotActive ? BotLight :
             (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame) ||
             (Keyboard.current != null && Keyboard.current.jKey.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.rightShoulder.wasPressedThisFrame);
 
         /// <summary>Light attack button held down (holding keeps the combo going).</summary>
         public static bool LightHeld =>
+            BotActive ? BotLight :
             (Mouse.current != null && Mouse.current.leftButton.isPressed && Cursor.lockState == CursorLockMode.Locked) ||
             (Keyboard.current != null && Keyboard.current.jKey.isPressed) ||
             (Gamepad.current != null && Gamepad.current.rightShoulder.isPressed);
 
         /// <summary>Heavy attack button held down (holding repeats the heavy).</summary>
         public static bool HeavyHeld =>
+            BotActive ? BotHeavy :
             (Mouse.current != null && Mouse.current.rightButton.isPressed && Cursor.lockState == CursorLockMode.Locked) ||
             (Keyboard.current != null && Keyboard.current.kKey.isPressed) ||
             (Gamepad.current != null && Gamepad.current.rightTrigger.isPressed);
 
         public static bool HeavyAttack =>
+            BotActive ? BotHeavy :
             (Mouse.current != null && Mouse.current.rightButton.wasPressedThisFrame) ||
             (Keyboard.current != null && Keyboard.current.kKey.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.rightTrigger.wasPressedThisFrame);
@@ -76,6 +89,7 @@ namespace KingLastPiece
             (Gamepad.current != null && Gamepad.current.leftStickButton.isPressed);
 
         public static bool Dodge =>
+            BotActive ? BotDodge :
             (Keyboard.current != null && Keyboard.current.spaceKey.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.buttonEast.wasPressedThisFrame);
 
@@ -86,6 +100,7 @@ namespace KingLastPiece
             (Gamepad.current != null && Gamepad.current.rightStickButton.wasPressedThisFrame);
 
         public static bool Heal =>
+            BotActive ? false :
             (Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.buttonWest.wasPressedThisFrame);
 
@@ -96,16 +111,19 @@ namespace KingLastPiece
 
         /// <summary>E skill (무쌍): E key or the pad's Y / Triangle (North), pressed this frame.</summary>
         public static bool ESkillPressed =>
+            BotActive ? BotSkill :
             (Keyboard.current != null && Keyboard.current.eKey.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.buttonNorth.wasPressedThisFrame);
 
         /// <summary>E skill button held down.</summary>
         public static bool ESkillHeld =>
+            BotActive ? BotSkill :
             (Keyboard.current != null && Keyboard.current.eKey.isPressed) ||
             (Gamepad.current != null && Gamepad.current.buttonNorth.isPressed);
 
         /// <summary>E skill button let go this frame.</summary>
         public static bool ESkillReleased =>
+            BotActive ? false :
             (Keyboard.current != null && Keyboard.current.eKey.wasReleasedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.buttonNorth.wasReleasedThisFrame);
 
@@ -167,6 +185,7 @@ namespace KingLastPiece
             (Gamepad.current != null && Gamepad.current.selectButton.wasPressedThisFrame);
 
         public static bool Pause =>
+            BotActive ? false :
             (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) ||
             (Gamepad.current != null && Gamepad.current.startButton.wasPressedThisFrame);
     }

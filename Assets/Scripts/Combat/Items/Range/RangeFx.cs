@@ -4,65 +4,29 @@ using UnityEngine;
 namespace KingLastPiece
 {
     /// <summary>
-    /// Small procedural effects for the range tree (design doc §6, §6.1): ring decals on the board, motes drawn inward,
-    /// the giant's shadow, the golden cut marks of '넌 이미 베였다' and the two halves of '일도양단'.
+    /// Range-tree effects: endless rings and inflow use pooled Tazo artwork; model cuts retain real piece geometry.
+    /// Normal mode keeps its original presentation.
     /// </summary>
     public static class RangeFx
     {
-        public static readonly Color Gold = new Color(1f, 0.78f, 0.32f);
-        public static readonly Color Storm = new Color(0.78f, 0.82f, 0.86f);
-        public static readonly Color Void = new Color(0.42f, 0.18f, 0.75f);
+        // Range-tree emission and gauge palette: white cores with pale blue-white accents.
+        public static readonly Color White = Color.white;
+        public static readonly Color Ice = new Color(0.82f, 0.94f, 1f);
+        static readonly List<MeshRenderer> splitRenderers = new List<MeshRenderer>();
 
         // Visual-only tuning is deliberately gated: normal mode keeps its original presentation.
-        public static bool Softened => GameManager.Instance != null && GameManager.Instance.IsEndless;
+        public static bool Softened => GameManager.Instance != null && GameManager.Instance.MusouItems;
         public static float Intensity => Softened ? 0.7f : 1f;
         public static int Count(int count) => Softened ? Mathf.Max(1, Mathf.RoundToInt(count * 0.55f)) : count;
         public static float Life(float life) => Softened ? life * 0.75f : life;
         public static Color Tint(Color color) => color * Intensity;
-        public static float VisualReach(float reach) => Softened && reach > 1.2f
-            ? Mathf.Min(1.6f, 1.2f * Mathf.Sqrt(reach / 1.2f)) : reach;
-        public static float SwingIntensity(float reach) => Softened && reach > 1.2f
-            ? Mathf.Max(0.35f, 1.2f / reach) : 1f;
 
-        static Mesh ring;
-        /// <summary>A flat unit ring (inner radius 0.9) lying on the board, UV u around it.</summary>
-        internal static Mesh Ring => ring != null ? ring : ring = BuildRing(64, 0.9f);
-
-        static Mesh BuildRing(int segments, float inner)
+        /// <summary>Textured helix and inward energy streaks in endless; original motes elsewhere.</summary>
+        public static void Inflow(Vector3 center, float radius, int count, Color color, float duration)
         {
-            var verts = new Vector3[(segments + 1) * 2];
-            var uv = new Vector2[verts.Length];
-            var colors = new Color[verts.Length];
-            var tris = new int[segments * 6];
-            for (int i = 0; i <= segments; i++)
-            {
-                float a = i / (float)segments * Mathf.PI * 2f;
-                var d = new Vector3(Mathf.Sin(a), 0f, Mathf.Cos(a));
-                verts[i * 2] = d;
-                verts[i * 2 + 1] = d * inner;
-                uv[i * 2] = new Vector2(i / (float)segments * 4f, 1f);
-                uv[i * 2 + 1] = new Vector2(i / (float)segments * 4f, 0f);
-                colors[i * 2] = colors[i * 2 + 1] = Color.white;
-            }
-            for (int i = 0; i < segments; i++)
-            {
-                int o = i * 2;
-                tris[i * 6 + 0] = o; tris[i * 6 + 1] = o + 2; tris[i * 6 + 2] = o + 1;
-                tris[i * 6 + 3] = o + 2; tris[i * 6 + 4] = o + 3; tris[i * 6 + 5] = o + 1;
-            }
-            var m = new Mesh { name = "Range Ring", vertices = verts, uv = uv, colors = colors, triangles = tris };
-            m.RecalculateBounds();
-            return m;
+            if (ItemVfx.Enabled) ItemVfx.Inflow(center, radius, count, color, duration);
+            else InflowFx.Spawn(center, radius, count, color, duration);
         }
-
-        /// <summary>A glowing ring on the board at <paramref name="radius"/>, growing a little and fading (a cyclone's track).</summary>
-        /// <param name="shrink">Collapses inward instead (a black hole's pull).</param>
-        public static void RingDecal(Vector3 center, float radius, Color color, float life, bool shrink = false, float lift = 0.035f) =>
-            RingDecalFx.Spawn(center, radius, color, life, shrink, lift);
-
-        /// <summary><paramref name="count"/> motes drawn from a ring of <paramref name="radius"/> into its centre, spiralling.</summary>
-        public static void Inflow(Vector3 center, float radius, int count, Color color, float duration) =>
-            InflowFx.Spawn(center, radius, count, color, duration);
 
         /// <summary>
         /// Splits a dead piece in two along a blade's plane (the plane through its middle containing <paramref name="dir"/>,
@@ -73,63 +37,45 @@ namespace KingLastPiece
         {
             if (e == null) return;
             var model = e.Visual;
-            var renderers = model.GetComponentsInChildren<MeshRenderer>();
+            model.GetComponentsInChildren(false, splitRenderers);
             dir.y = 0f;
             dir = dir.sqrMagnitude > 0.001f ? dir.normalized : e.transform.forward;
             Vector3 normal = Quaternion.AngleAxis(roll, dir) * Vector3.up;
-            if (!SplitFx.Spawn(renderers, dir, normal)) return;
+            bool split = SplitFx.Spawn(splitRenderers, dir, normal);
+            splitRenderers.Clear();
+            if (!split) return;
             model.gameObject.SetActive(false);
             Sfx.Play("ATK_Whip_2", e.transform.position + Vector3.up);
             Sfx.Play("EN_Death_Crack", e.transform.position + Vector3.up);
         }
     }
 
-    /// <summary>A flat ring on the board that grows (or collapses) and fades.</summary>
-    public class RingDecalFx : MonoBehaviour
+    // Fading effects keep private materials: no property-block or batching semantics change.
+    // Only inactive leases are reused, with the complete template state restored before use.
+    internal static class ItemFxMaterialPool
     {
-        float radius, life, t;
-        bool shrink;
-        Color color;
-        Material mat;
+        static readonly Dictionary<Material, Stack<Material>> available = new Dictionary<Material, Stack<Material>>();
 
-        public static void Spawn(Vector3 center, float radius, Color color, float life, bool shrink, float lift)
+        internal static Material Rent(Material template)
         {
-            var go = new GameObject("Range Ring");
-            go.transform.position = new Vector3(center.x, lift, center.z);
-            go.transform.rotation = Quaternion.Euler(0f, Random.value * 360f, 0f);
-            var fx = go.AddComponent<RingDecalFx>();
-            fx.radius = Mathf.Max(0.2f, radius);
-            fx.life = Mathf.Max(0.05f, RangeFx.Life(life));
-            fx.shrink = shrink;
-            fx.color = color;
-            fx.mat = new Material(RangedFx.White);
-            go.AddComponent<MeshFilter>().sharedMesh = RangeFx.Ring;
-            var r = go.AddComponent<MeshRenderer>();
-            r.sharedMaterial = fx.mat;
-            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            r.receiveShadows = false;
-            fx.Apply(0f);
+            if (available.TryGetValue(template, out var pool))
+                while (pool.Count > 0)
+                {
+                    var material = pool.Pop();
+                    if (material == null) continue;
+                    material.CopyPropertiesFromMaterial(template);
+                    return material;
+                }
+            return new Material(template);
         }
 
-        void Apply(float p)
+        internal static void Return(Material template, Material material)
         {
-            float s = shrink ? Mathf.Lerp(1f, 0.08f, p * p) : Mathf.Lerp(0.92f, 1.06f, p);
-            transform.localScale = new Vector3(radius * s, 1f, radius * s);
-            float a = shrink ? Mathf.Sin(p * Mathf.PI) : 1f - p;
-            mat.SetColor("_BaseColor", new Color(color.r, color.g, color.b, 0.75f * a * RangeFx.Intensity));
-        }
-
-        void Update()
-        {
-            t += Time.deltaTime;
-            float p = Mathf.Clamp01(t / life);
-            Apply(p);
-            if (p >= 1f) Destroy(gameObject);
-        }
-
-        void OnDestroy()
-        {
-            if (mat != null) Destroy(mat);
+            if (material == null) return;
+            if (template == null) { Object.Destroy(material); return; }
+            if (!available.TryGetValue(template, out var pool))
+                available.Add(template, pool = new Stack<Material>());
+            pool.Push(material);
         }
     }
 
@@ -153,7 +99,7 @@ namespace KingLastPiece
             {
                 var m = new Mote
                 {
-                    t = PieceFactory.Part(PrimitiveType.Sphere, go.transform, fx.center, Vector3.one * Random.Range(0.06f, 0.13f), mat),
+                    t = PieceFactory.FxPart(PrimitiveType.Sphere, go.transform, fx.center, Vector3.one * Random.Range(0.06f, 0.13f), mat),
                     angle = Random.value * 360f,
                     delay = Random.value * 0.35f,
                     height = Random.Range(0.15f, 1.4f),
@@ -179,12 +125,15 @@ namespace KingLastPiece
         }
     }
 
-    /// <summary>The giant King's shadow sweeping the board under his spin.</summary>
+    /// <summary>The giant King's shadow sweeping the board under his spin (무쌍: a soft pool with a lit rim and sweeping arms).</summary>
     public class ShadowDiscFx : MonoBehaviour
     {
+        /// <summary>[제안 - 개발 기본값] 무쌍 shadow's rim tint.</summary>
+        static readonly Color Rim = new Color(0.9f, 0.92f, 1f);
         Transform follow;
         float radius, life, t;
         Material mat;
+        GroundMarker marker;
 
         public static void Spawn(Transform follow, float radius, float life)
         {
@@ -193,9 +142,13 @@ namespace KingLastPiece
             fx.follow = follow;
             fx.radius = radius;
             fx.life = RangeFx.Life(life);
-            fx.mat = MaterialLib.Transparent(new Color(0.02f, 0.02f, 0.03f, 0.5f * RangeFx.Intensity));
-            var disc = PieceFactory.Part(PrimitiveType.Cylinder, go.transform, Vector3.zero, new Vector3(2f, 0.005f, 2f), fx.mat);
-            disc.localPosition = new Vector3(0f, 0.025f, 0f);
+            if (RangeFx.Softened) fx.marker = GroundMarker.Create("Giant Shadow Marker");
+            if (fx.marker == null)
+            {
+                fx.mat = MaterialLib.Transparent(new Color(0.02f, 0.02f, 0.03f, 0.5f * RangeFx.Intensity));
+                var disc = PieceFactory.FxPart(PrimitiveType.Cylinder, go.transform, Vector3.zero, new Vector3(2f, 0.005f, 2f), fx.mat);
+                disc.localPosition = new Vector3(0f, 0.025f, 0f);
+            }
             fx.Update();
         }
 
@@ -206,12 +159,18 @@ namespace KingLastPiece
             if (follow != null) transform.position = new Vector3(follow.position.x, 0f, follow.position.z);
             // Spreads out fast, holds, then shrinks back under the King.
             float s = radius * (p < 0.2f ? p / 0.2f : p > 0.75f ? 1f - (p - 0.75f) / 0.25f : 1f);
-            transform.localScale = new Vector3(Mathf.Max(0.01f, s), 1f, Mathf.Max(0.01f, s));
+            if (marker != null) marker.ShowShadow(transform.position, Mathf.Max(0.01f, s), Rim * RangeFx.Intensity, 0.5f * RangeFx.Intensity, 1f);
+            else transform.localScale = new Vector3(Mathf.Max(0.01f, s), 1f, Mathf.Max(0.01f, s));
             if (p >= 1f) Destroy(gameObject);
+        }
+
+        void OnDestroy()
+        {
+            if (marker != null) Destroy(marker.gameObject);
         }
     }
 
-    /// <summary>A thin golden line hanging on a piece where a sword wave cut it ('넌 이미 베였다'), until it bursts.</summary>
+    /// <summary>A thin white line hanging on a piece where a sword wave cut it ('넌 이미 베였다'), until it bursts.</summary>
     public class CutMarkFx : MonoBehaviour
     {
         Material mat;
@@ -228,8 +187,8 @@ namespace KingLastPiece
             Vector3 across = Quaternion.AngleAxis(roll + Random.Range(-25f, 25f), dir.normalized) * Vector3.Cross(Vector3.up, dir.normalized);
             go.transform.rotation = Quaternion.LookRotation(Camera.main != null ? -Camera.main.transform.forward : -dir, across);
             var fx = go.AddComponent<CutMarkFx>();
-            fx.mat = new Material(RangedFx.Streak);
-            fx.mat.SetColor("_BaseColor", RangeFx.Tint(RangeFx.Gold * 1.6f));
+            fx.mat = ItemFxMaterialPool.Rent(RangedFx.Streak);
+            fx.mat.SetColor("_BaseColor", RangeFx.Tint(RangeFx.White * 1.6f));
             go.AddComponent<MeshFilter>().sharedMesh = RangedFx.Quad;
             var r = go.AddComponent<MeshRenderer>();
             r.sharedMaterial = fx.mat;
@@ -250,7 +209,7 @@ namespace KingLastPiece
 
         void OnDestroy()
         {
-            if (mat != null) Destroy(mat);
+            ItemFxMaterialPool.Return(RangedFx.Streak, mat);
         }
     }
 
@@ -265,7 +224,7 @@ namespace KingLastPiece
         Transform glow;
 
         /// <summary>Builds both halves from <paramref name="renderers"/>; false when no mesh can be read.</summary>
-        public static bool Spawn(MeshRenderer[] renderers, Vector3 dir, Vector3 normal)
+        public static bool Spawn(List<MeshRenderer> renderers, Vector3 dir, Vector3 normal)
         {
             var verts = new List<Vector3>();
             var norms = new List<Vector3>();
@@ -368,8 +327,8 @@ namespace KingLastPiece
             fx.floor = floor;
 
             // The cut face glows for a moment: a bright flat streak on the plane through the piece.
-            fx.glowMat = new Material(RangedFx.Flash);
-            fx.glowMat.SetColor("_BaseColor", RangeFx.Tint(new Color(1f, 0.95f, 0.8f) * 2f));
+            fx.glowMat = ItemFxMaterialPool.Rent(RangedFx.Flash);
+            fx.glowMat.SetColor("_BaseColor", RangeFx.Tint(RangeFx.White * 2f));
             var glow = new GameObject("Cut Face").transform;
             glow.SetParent(go.transform, false);
             glow.position = center;
@@ -402,7 +361,7 @@ namespace KingLastPiece
             if (glow != null)
             {
                 float g = 1f - Mathf.Clamp01(t / RangeFx.Life(GlowTime));
-                glowMat.SetColor("_BaseColor", RangeFx.Tint(new Color(1f, 0.95f, 0.8f) * (2f * g)));
+                glowMat.SetColor("_BaseColor", RangeFx.Tint(RangeFx.White * (2f * g)));
                 if (g <= 0f) { Destroy(glow.gameObject); glow = null; }
             }
             if (t >= Life) Destroy(gameObject);
@@ -411,7 +370,7 @@ namespace KingLastPiece
         void OnDestroy()
         {
             if (mesh != null) Destroy(mesh);
-            if (glowMat != null) Destroy(glowMat);
+            ItemFxMaterialPool.Return(RangedFx.Flash, glowMat);
         }
     }
 }

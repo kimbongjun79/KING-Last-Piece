@@ -126,6 +126,8 @@ namespace KingLastPiece
             bloom.scatter.Override(BloomScatter);
             profile.Add<Tonemapping>().mode.Override(TonemappingMode.ACES);
             CreateAtmosphere();
+            // The sharper pipeline and fine grain under this grading (removed with ownedRoot, which restores the pipeline).
+            RealismLook.Use(ownedRoot, RealismLook.Classroom);
         }
 
         void BindCamera(Camera camera)

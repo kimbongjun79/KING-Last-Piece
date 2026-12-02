@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering.Universal;
 
@@ -38,12 +39,16 @@ namespace KingLastPiece
         public float farClip = 2500f;
         [Tooltip("Smoothness of the board's marble squares (the same polish as the normal mode's hall).")]
         [Range(0f, 1f)] public float boardSmoothness = 0.85f;
-        [Tooltip("Strength of the board's reflection of the room (the normal mode uses 1).")]
-        [Range(0f, 2f)] public float boardReflection = 1f;
+        [Tooltip("Strength of the board's reflection of the room. Above the normal mode's 1: the squares show no direct-light " +
+                 "highlight here (CalmTheBoard), so the window and panel glow in the reflection is the board's only sheen.")]
+        [Range(0f, 2f)] public float boardSheen = 1.5f;
 
         float savedShadowDistance = -1f;
         static readonly int SmoothnessId = Shader.PropertyToID("_Smoothness");
         static readonly int EmissionId = Shader.PropertyToID("_EmissionColor");
+        const string NoDirectSpecular = "_SPECULARHIGHLIGHTS_OFF";
+        // The authored Resources/Materials/KLP_BoardNoDirectSpec keeps the Lit + normal map + emission variant in player builds.
+        readonly Dictionary<Material, Material> boardMaterials = new Dictionary<Material, Material>();
 
         void Start()
         {
@@ -92,13 +97,13 @@ namespace KingLastPiece
                 cam.clearFlags = skybox != null ? CameraClearFlags.Skybox : CameraClearFlags.SolidColor;
                 cam.farClipPlane = farClip;
             }
-            if (Application.isPlaying && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
+            if (Application.isPlaying && RealismLook.BaseAsset is UniversalRenderPipelineAsset urp)
             {
                 if (savedShadowDistance < 0f) savedShadowDistance = urp.shadowDistance;
-                urp.shadowDistance = shadowDistance;
+                RealismLook.SetShadowDistance(shadowDistance);
             }
             var probe = FindProbe();
-            if (probe != null) probe.intensity = boardReflection;
+            if (probe != null) probe.intensity = boardSheen;
             if (Application.isPlaying) CalmTheBoard();
         }
 
@@ -158,8 +163,9 @@ namespace KingLastPiece
         }
 
         /// <summary>
-        /// The board's squares stop casting shadows on one another (pieces still shade the board);
-        /// their finish is set per renderer so shared materials keep the hall's polish.
+        /// The board's squares stop casting shadows on one another (pieces still shade the board).
+        /// Runtime-only copies suppress direct-light specular while retaining the original smoothness, baked light
+        /// and environment reflections. New squares created by <see cref="ArenaBoard.Resize"/> reuse the same copies.
         /// </summary>
         public void CalmTheBoard()
         {
@@ -173,6 +179,21 @@ namespace KingLastPiece
                 if (r.transform.IsChildOf(transform)) continue;   // the classroom itself
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 if (r.transform.parent != squares) continue;
+                if (Application.isPlaying)
+                {
+                    var source = r.sharedMaterial;
+                    if (source != null && !source.IsKeywordEnabled(NoDirectSpecular))
+                    {
+                        if (!boardMaterials.TryGetValue(source, out var finish))
+                        {
+                            finish = new Material(source) { name = source.name + " (no direct specular)", hideFlags = HideFlags.DontSave };
+                            finish.SetFloat("_SpecularHighlights", 0f);
+                            finish.EnableKeyword(NoDirectSpecular);
+                            boardMaterials.Add(source, finish);
+                        }
+                        r.sharedMaterial = finish;
+                    }
+                }
                 r.GetPropertyBlock(mpb);
                 mpb.SetFloat(SmoothnessId, boardSmoothness);
                 r.SetPropertyBlock(mpb);
@@ -181,8 +202,13 @@ namespace KingLastPiece
 
         void OnDestroy()
         {
-            if (savedShadowDistance >= 0f && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
-                urp.shadowDistance = savedShadowDistance;
+            foreach (var material in boardMaterials.Values)
+                if (material != null)
+                {
+                    if (Application.isPlaying) Destroy(material); else DestroyImmediate(material);
+                }
+            boardMaterials.Clear();
+            if (savedShadowDistance >= 0f) RealismLook.SetShadowDistance(savedShadowDistance);
         }
     }
 }

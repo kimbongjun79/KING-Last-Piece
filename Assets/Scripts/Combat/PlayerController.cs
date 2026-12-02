@@ -27,7 +27,10 @@ namespace KingLastPiece
                 Items.Clear();
                 Hub.Clear();
                 ComboOverride = null;
-                HeavyDisabled = false;
+                HeavyOverride = null;
+                LightOverride = null;
+                lightOverrideHeld = lightSwallowed = false;
+                orbitHeavyHeld = false;
                 TempestFinisher = false;
                 ChargeTint = null;
                 ComboCounter = 0;
@@ -40,6 +43,12 @@ namespace KingLastPiece
         readonly PlayerStats effectiveBuffer = new PlayerStats();
         /// <summary>The stats in use this frame: <see cref="Stats"/> plus every held effect's <see cref="ItemEffect.ModifyStats"/>.</summary>
         public PlayerStats EffectiveStats => effective ?? stats;
+        /// <summary>
+        /// Attack speed and range as they act in play (<see cref="PlayerStats.Diminished"/> of the effective stats, refreshed
+        /// every frame): timings, reaches and radii use these; the shown stat and the item tiers keep the linear values.
+        /// </summary>
+        public float AttackSpeed { get; private set; } = 1f;
+        public float AttackRange { get; private set; } = 1f;
 
         EffectHub hub;
         /// <summary>The held items' effects (dispatches every hook).</summary>
@@ -66,9 +75,16 @@ namespace KingLastPiece
         const float GapAngle = 100f, GapInputAngle = 35f, GapStopDistance = 0.5f;
         // The dash aims past the contact point (a piece in the way stops it there anyway), so one stepping back is still caught.
         const float GapOvershoot = 1.3f;
-        const float DodgeDuration = 0.5f, DodgeCancelAt = 0.4f;
+        const float NormalDodgeDuration = 0.5f, NormalDodgeCancelAt = 0.4f;
+        const float NormalIFrameEnd = 0.36f, NormalJustWindow = 0.14f;
+        // Keep the original vulnerable recovery and cancel gaps after the longer Endless i-frame window.
+        float DodgeDuration => NormalDodgeDuration + (IFrameEnd - NormalIFrameEnd);
+        float DodgeCancelAt => NormalDodgeCancelAt + (IFrameEnd - NormalIFrameEnd);
         /// <summary>The roll's invincibility, from its start (enemy warnings time their "now" cue on it).</summary>
-        public const float IFrameStart = 0.03f, IFrameEnd = 0.36f;
+        public const float IFrameStart = 0.03f;
+        public static float IFrameEnd => MusouEnemyTuning.Enabled
+            ? IFrameStart + (NormalIFrameEnd - IFrameStart) * MusouEnemyTuning.DodgeInvulnerabilityMultiplier
+            : NormalIFrameEnd;
 
         // Dodge charges replace stamina for rolling: a short burst of rolls, refilled quickly.
         public int MaxDodges => EffectiveStats.maxDodges;
@@ -77,7 +93,8 @@ namespace KingLastPiece
         public float DodgeRechargeTime => BaseDodgeRechargeTime / Mathf.Max(0.1f, EffectiveStats.dodgeRecharge);
 
         // Perfect dodge: an attack that lands (or misses by a hair) within this long after the roll starts.
-        public const float JustWindow = 0.14f;
+        public static float JustWindow => NormalJustWindow *
+            (MusouEnemyTuning.Enabled ? MusouEnemyTuning.PerfectDodgeMultiplier : 1f);
         public const float NearMissMargin = 0.35f;
         // An ordinary roll that took a blow on its i-frames (not a perfect dodge): a short guard once the roll ends, so the
         // next blow of a combo doesn't land at once.
@@ -92,7 +109,9 @@ namespace KingLastPiece
         static float StaminaRegen => Balance.D.player.staminaRegen;
         static float StaminaDelay => Balance.D.player.staminaDelay;
         const float BufferWindow = 0.4f, LockRange = 20f;
-        const float ModelHeight = PieceFactory.KingHeight, CenterHeight = 0.95f, BaseRadius = 0.42f;
+        const float ModelHeight = PieceFactory.KingHeight;
+        /// <summary>Rest height of the body's centre and the base's rim radius the body pose leans about (phantoms reuse them).</summary>
+        public const float CenterHeight = 0.95f, BaseRadius = 0.42f;
 
         public float Stamina { get; private set; }
         public int Flasks { get; private set; }
@@ -128,9 +147,6 @@ namespace KingLastPiece
         /// exposed common piece gets the Royal Throw, every other target the close or ranged counter.
         /// </summary>
         public bool CounterReady => Game != null && Game.SlowMoActive && justTarget != null && justTarget.CanBeGrabbed;
-        /// <summary>The unspent perfect-dodge target, retained across additional perfect dodges in 무쌍.</summary>
-        public EnemyBase PendingCounterTarget => justTarget;
-        public float PerfectDodgeGuardRemaining => perfectGuard;
         static bool IsThrowTarget(EnemyBase e) => !e.IsBoss && (!e.UsesTwoStage || e.IsExposed);
         public bool IsCountering => state == State.Counter;
         public bool IsSprinting { get; private set; }
@@ -359,12 +375,19 @@ namespace KingLastPiece
                 stats.CopyTo(effectiveBuffer);
                 Hub.ModifyStats(effectiveBuffer);
                 Hub.ModifyStatsLate(effectiveBuffer);
-                // 무쌍 combo tiers: a little more power and speed on top of everything else.
+                // 무쌍 combo tiers: more power, speed and experience on top of everything else, and a share of that as
+                // attack range and movement speed.
                 effectiveBuffer.attackPower *= 1f + combo;
                 effectiveBuffer.attackSpeed *= 1f + combo;
+                effectiveBuffer.xpGain *= 1f + combo;
+                effectiveBuffer.attackRange *= 1f + combo * ComboReachShare;
+                effectiveBuffer.moveSpeed *= 1f + combo * ComboMoveShare;
                 effectiveBuffer.critDamage = Mathf.Max(1.2f, effectiveBuffer.critDamage);
                 effective = effectiveBuffer;
             }
+            // The applied attack speed and range (diminishing above 100%).
+            AttackSpeed = PlayerStats.Diminished(EffectiveStats.attackSpeed);
+            AttackRange = PlayerStats.Diminished(EffectiveStats.attackRange);
             // The root keeps its own scale; the model scale multiplies it (only touched once an effect changes it).
             float scale = Mathf.Max(0.1f, EffectiveStats.modelScale);
             if (!Mathf.Approximately(appliedModelScale, scale))
@@ -390,9 +413,9 @@ namespace KingLastPiece
         public float HeavyDamageMult => EffectiveStats.heavyDamageMult;
         public float HeavyDashLengthMult => EffectiveStats.heavyDashMult;
         /// <summary>How far the charged rush goes × its listed distance: the item multiplier, and in the 무쌍 mode the attack range (§1.2).</summary>
-        float RushLengthMult => HeavyDashLengthMult * (Game != null && Game.IsEndless ? EffectiveStats.attackRange : 1f);
+        public float RushLengthMult => HeavyDashLengthMult * (Game != null && Game.IsEndless ? AttackRange : 1f);
 
-        /// <summary>The 3rd light hit (cyclone) is the chain's finisher: wider, harder, no 4th hit (폭풍의 왕관 keystone sets it).</summary>
+        /// <summary>The 3rd light hit (cyclone) is the chain's finisher: wider, harder, no 4th hit (검무 keystone sets it).</summary>
         public bool TempestFinisher { get; set; }
         /// <summary>Pieces the current attack has hit so far.</summary>
         public int SwingHits => atkSwingHits;
@@ -410,7 +433,7 @@ namespace KingLastPiece
                 return t;
             }
         }
-        /// <summary>The current attack's own reach factor (the Tempest cyclone ×1.8), 1 when not attacking.</summary>
+        /// <summary>The current attack's own reach factor (the 검무 cyclone ×2), 1 when not attacking.</summary>
         public float CurrentAttackRangeMul => state == State.Attack ? atkRangeMul : 1f;
 
         Color slashTint;
@@ -428,27 +451,86 @@ namespace KingLastPiece
             slashTintFrame = Time.frameCount;
         }
         Color? SlashTint => slashTintFrame == Time.frameCount ? slashTint : (Color?)null;
+        /// <summary>
+        /// The default attack look's accent (accent-coloured slashes, the strike's spark ring and trail, the rush's marks and
+        /// iai cuts): <see cref="Vfx.Accent"/>, in the 무쌍 mode washed toward the combo rank colour
+        /// (<see cref="ComboAura.RankTinted"/>) while no item recolours the swing — no <see cref="SlashTint"/>, and a heavy
+        /// core's own rush (<see cref="HeavyOverride"/>) keeps the plain accent.
+        /// </summary>
+        Color SwingAccent => SlashTint.HasValue || (atk != null && atk.heavy && HeavyOverride != null)
+            ? Vfx.Accent : ComboAura.RankTinted(this, Vfx.Accent);
 
         // ---------------------------------------------------------------- extension points for item effects
 
-        /// <summary>Replaces the light chain (e.g. a 12-hit chain): returns the chain to use, or null for the style's own.</summary>
+        /// <summary>Replaces the light chain (e.g. Over Drive's six-hit chain): returns the chain to use, or null for the style's own.</summary>
         public System.Func<AttackDef[]> ComboOverride { get; set; }
-        /// <summary>The heavy button does nothing (a keystone's price).</summary>
-        public bool HeavyDisabled { get; set; }
+        /// <summary>
+        /// The light button taken over by an item (null: the melee chain). While set, light presses never queue a melee
+        /// attack (a press while <see cref="CounterReady"/> still counters); the override gets the button's press / hold /
+        /// release instead (see <see cref="ILightAttackOverride"/>). Reset on a new run.
+        /// </summary>
+        public ILightAttackOverride LightOverride { get; set; }
+        bool lightOverrideHeld;   // the override saw the button go down and has not had its release yet
+        bool orbitHeavyHeld;
+        bool lightSwallowed;      // this press went to the counter: the override ignores it until the button comes up
         /// <summary>A light chain hit started: 1-based step and the chain's length.</summary>
         public event System.Action<int, int> OnComboStep;
 
-        /// <summary>Consecutive hits; back to 0 after <see cref="ComboTimeout"/> seconds without one, or when the King takes damage.</summary>
+        /// <summary>
+        /// Consecutive hits. Normal mode: back to 0 after <see cref="ComboTimeout"/> seconds without one, or when the King
+        /// takes damage. 무쌍: drains fast once idle that long, and a blow halves it (see <see cref="BreakCombo"/>).
+        /// </summary>
         public int ComboCounter { get; private set; }
         public const float ComboTimeout = 2.5f;
-        float lastComboHitAt;
+        // 무쌍 combo drain once idle past ComboTimeout, hits per second: base + share × current combo
+        // (≈ 2.5 s from 5,000 to nothing, ≈ 1 s from 50) [제안 - 개발 기본값].
+        const float ComboDrainBase = 30f, ComboDrainShare = 2.5f;
+        // 무쌍: a blow halves the combo; from ComboHitFloorFrom on it drops to ComboHitFloor [제안 - 개발 기본값].
+        const int ComboHitFloorFrom = 5000, ComboHitFloor = 2500;
+        /// <summary>무쌍: combo hits a heavy blow that takes its piece counts for.</summary>
+        const int HeavyKillCombo = 2;
+        float lastComboHitAt, comboDrain;
+        /// <summary>Seconds since the last hit that counted for the combo.</summary>
+        public float SinceComboHit => Time.time - lastComboHitAt;
 
-        /// <summary>Combo tier (design doc §4.1): 10 연무, 50 난무, 100 폭풍, 200 광란 (0 below 10).</summary>
-        public static int ComboTier(int combo) => combo >= 200 ? 4 : combo >= 100 ? 3 : combo >= 50 ? 2 : combo >= 10 ? 1 : 0;
-        /// <summary>무쌍: attack power and attack speed bonus per combo tier (+2% each tier; development default).</summary>
-        public const float ComboBonusPerTier = 0.02f;
-        /// <summary>The combo's attack power / attack speed bonus in use now (0.04 = +4%); 0 outside the 무쌍 mode.</summary>
-        public float ComboBonus => Game != null && Game.IsEndless ? ComboTier(ComboCounter) * ComboBonusPerTier : 0f;
+        /// <summary>
+        /// A blow taken: the normal mode breaks the combo; 무쌍 halves it, and from <see cref="ComboHitFloorFrom"/> on it
+        /// drops to <see cref="ComboHitFloor"/>.
+        /// </summary>
+        void BreakCombo()
+        {
+            if (Game == null || !Game.IsEndless) { ComboCounter = 0; return; }
+            ComboCounter = ComboCounter >= ComboHitFloorFrom ? ComboHitFloor : ComboCounter / 2;
+        }
+        ComboAura comboAura;
+
+        /// <summary>
+        /// 무쌍 combo tiers (development defaults): the hit count each tier starts at, and its bonus — attack power, attack
+        /// speed and experience gain all ×(1 + bonus); attack range ×(1 + bonus × <see cref="ComboReachShare"/>) and
+        /// movement speed ×(1 + bonus × <see cref="ComboMoveShare"/>). The steps grow with the tier so long combos pay more.
+        /// </summary>
+        // The first rank comes at 50 hits (not 20) [제안 - 개발 기본값].
+        public static readonly int[] ComboTierAt = { 50, 100, 200, 350, 500, 1000, 2000, 3500, 5000 };
+        public static readonly float[] ComboTierBonus = { 0.02f, 0.04f, 0.06f, 0.09f, 0.12f, 0.16f, 0.21f, 0.27f, 0.35f };
+        /// <summary>Shares of the combo bonus given as attack range and movement speed (SSS: +17.5% each) [제안 - 개발 기본값].</summary>
+        public const float ComboReachShare = 0.5f, ComboMoveShare = 0.5f;
+        /// <summary>Combo tier: 0 below the first threshold, then 1…<see cref="ComboTierAt"/>.Length.</summary>
+        public static int ComboTier(int combo)
+        {
+            int t = 0;
+            while (t < ComboTierAt.Length && combo >= ComboTierAt[t]) t++;
+            return t;
+        }
+        /// <summary>The combo's attack power / attack speed / experience bonus in use now (0.04 = +4%); 0 outside the 무쌍 mode.</summary>
+        public float ComboBonus
+        {
+            get
+            {
+                if (Game == null || !Game.IsEndless) return 0f;
+                int t = ComboTier(ComboCounter);
+                return t > 0 ? ComboTierBonus[t - 1] : 0f;
+            }
+        }
 
         float attackLockUntil;
         /// <summary>No light or heavy attack can start for <paramref name="seconds"/> (game time).</summary>
@@ -560,10 +642,10 @@ namespace KingLastPiece
         {
             var e = h.target;
             if (e == null || e.IsDead) return false;
-            if (h.fixedCrit)
+            if (h.fixedDamage)
             {
-                // An extra crit (초월 치명): its damage is final as given — no stats, no effects' outgoing changes, no roll.
-                h.isCrit = true;
+                // A fixed blow bypasses outgoing stats, effects and the crit roll.
+                h.isCrit = false;
                 h.critMultiplier = 1f;
                 h.finalDamage = h.baseDamage;
             }
@@ -589,7 +671,8 @@ namespace KingLastPiece
             Game.ReportDamage(e, h.finalDamage, h.isCrit ? 1 + h.extraCrits : 0, h.kind, h.quiet);
             if (!h.quiet)
             {
-                ComboCounter++;
+                // 무쌍: a heavy blow that takes the piece counts twice for the combo [제안 - 개발 기본값].
+                ComboCounter += h.isHeavy && h.killed && Game != null && Game.IsEndless ? HeavyKillCombo : 1;
                 lastComboHitAt = Time.time;
             }
             h.comboStep = ComboCounter;
@@ -598,17 +681,15 @@ namespace KingLastPiece
             return true;
         }
 
+
         /// <summary>
-        /// A 초월 치명 extra crit: exactly <paramref name="damage"/> (no attack power / damage / multiplier, no ModifyOutgoing,
-        /// no roll, no AfterCrit), Copy, sourceId "overcrit", popup tier <paramref name="critTier"/>; counts as a combo hit
-        /// and runs OnHit / OnKill. Returns the damage dealt (0: it didn't connect).
+        /// Fixed damage: exactly <paramref name="damage"/> (no attack power / damage / multiplier, no ModifyOutgoing, never a
+        /// crit), Derived, counts as a combo hit and runs OnHit / OnKill. Returns the damage dealt (0: it didn't connect).
         /// </summary>
-        public float DealExtraCrit(EnemyBase e, float damage, int critTier, Vector3 dir, float stagger = 0f)
+        public float DealFixed(EnemyBase e, float damage, string sourceId, Vector3 dir)
         {
-            var h = RentHit(e, damage, DamageKind.Copy, "overcrit", dir);
-            h.fixedCrit = true;
-            h.extraCrits = Mathf.Max(0, critTier - 1);
-            h.stagger = stagger;
+            var h = RentHit(e, damage, DamageKind.Derived, sourceId, dir);
+            h.fixedDamage = true;
             if (e != null && dir.sqrMagnitude > 0.0001f) h.source = e.transform.position - dir.normalized;
             float dealt = Deliver(h) ? h.finalDamage : 0f;
             ReturnHit(h);
@@ -622,14 +703,16 @@ namespace KingLastPiece
         /// </summary>
         /// <param name="stagger">Poise damage before scaling (0: none).</param>
         /// <param name="quiet">No popup sound and not counted as a combo hit (ticking damage).</param>
+        /// <param name="isHeavy">Marks a direct projectile volley as one heavy blow for core and heavy-item hooks.</param>
         public float DealDamage(EnemyBase e, float baseDamage, DamageKind kind, string sourceId, Vector3 dir, bool allowCrit = true,
-            float stagger = 0f, bool breaker = false, bool quiet = false)
+            float stagger = 0f, bool breaker = false, bool quiet = false, bool isHeavy = false)
         {
             var h = RentHit(e, baseDamage, kind, sourceId, dir);
             h.allowCrit = allowCrit;
             h.stagger = stagger;
             h.breaker = breaker;
             h.quiet = quiet;
+            h.isHeavy = isHeavy;
             if (e != null && dir.sqrMagnitude > 0.0001f) h.source = e.transform.position - dir.normalized;
             float dealt = Deliver(h) ? h.finalDamage : 0f;
             ReturnHit(h);
@@ -641,7 +724,23 @@ namespace KingLastPiece
         {
             SuperArmor = false;   // effects raise it again in their Tick while it applies
             if (Hub.Count > 0) Hub.Tick(dt);
-            if (ComboCounter > 0 && Time.time - lastComboHitAt > ComboTimeout) ComboCounter = 0;
+            if (heldBlows.Count > 0) UpdateHeldBlows();
+            // Charging a heavy (or a 공전 탄환 volley) holds the combo's idle timer where it is: it neither runs out nor drains.
+            bool comboHeld = ComboCounter > 0 && (IsCharging || (LightOverride is OrbitBullets volley && volley.IsCharging));
+            if (comboHeld) lastComboHitAt += Time.deltaTime;
+            if (!comboHeld && ComboCounter > 0 && Time.time - lastComboHitAt > ComboTimeout)
+            {
+                if (Game == null || !Game.IsEndless) ComboCounter = 0;
+                else
+                {
+                    // 무쌍: an idle combo drains fast instead of vanishing at once (a hit stops the drain).
+                    comboDrain += (ComboDrainBase + ComboDrainShare * ComboCounter) * dt;
+                    int lose = Mathf.FloorToInt(comboDrain);
+                    if (lose > 0) { comboDrain -= lose; ComboCounter = Mathf.Max(0, ComboCounter - lose); }
+                }
+            }
+            else comboDrain = 0f;
+            (comboAura ??= new ComboAura(this)).Tick();   // the combo rank's look (무쌍 only)
             // Health regeneration, paused for a few seconds after a blow.
             float regen = EffectiveStats.healthRegen;
             if (regen > 0f && Time.time - lastHurtAt >= RegenPauseAfterHit) Restore(regen * dt);
@@ -691,11 +790,11 @@ namespace KingLastPiece
             return landed;
         }
 
-        // ---------------------------------------------------------------- cyclone finisher (폭풍의 왕관)
+        // ---------------------------------------------------------------- cyclone finisher (검무)
 
-        // TempestFinisher: the 3rd light hit (the cyclone) becomes the finisher, far wider and harder, at twice its stamina; no 4th hit.
+        // TempestFinisher: the 3rd light hit (the cyclone) becomes the finisher: range +100%, damage ×2.5, at twice its stamina; no 4th hit.
         const int WhirlHit = 2;
-        const float WhirlRange = 1.8f, WhirlDamage = 1.6f, WhirlCost = 2f;
+        const float WhirlRange = 2f, WhirlDamage = 2.5f, WhirlCost = 2f;
         // The Tempest cyclone is drawn out: a slow wind-up, then the spin a little slower than usual.
         const float WhirlWindupTempo = 0.4f, WhirlSpinTempo = 0.8f;
         float WhirlTempo => stateTime < atk.FirstHit ? WhirlWindupTempo : WhirlSpinTempo;
@@ -716,21 +815,19 @@ namespace KingLastPiece
         /// </summary>
         void WhirlFx(HitWindow w, float reach)
         {
-            float intensity = RangeFx.SwingIntensity(reach);
-            reach = RangeFx.VisualReach(reach);
             float r = w.range * reach;
             Vector3 c = FlatPos;
             Quaternion face = transform.rotation;
-            Vfx.Slash(SlashFxKind.AoeA, c + Vector3.up * 0.9f, face, 1.05f * reach, visualIntensity: intensity);
-            Vfx.Slash(SlashFxKind.AoeA, c + Vector3.up * 1.3f, face * Quaternion.Euler(0f, 90f, 0f), 0.9f * reach, null, true, visualIntensity: intensity);
+            Vfx.Slash(SlashFxKind.AoeA, c + Vector3.up * 0.9f, face, 1.05f * reach);
+            Vfx.Slash(SlashFxKind.AoeA, c + Vector3.up * 1.3f, face * Quaternion.Euler(0f, 90f, 0f), 0.9f * reach, null, true);
             float spin = Random.value * 360f;
             for (int k = 0; k < 3; k++)
             {
                 Quaternion rot = Quaternion.Euler(0f, spin + k * 120f, 0f);
                 Vfx.Slash(k % 2 == 0 ? SlashFxKind.SlashB : SlashFxKind.SlashA, c + rot * Vector3.forward * (r * 0.45f) + Vector3.up * 0.9f,
-                    rot, 1.4f * reach, null, k % 2 == 1, visualIntensity: intensity);
+                    rot, 1.4f * reach, null, k % 2 == 1);
             }
-            Vfx.Dust(c, r, intensity);
+            Vfx.Dust(c, r);
             if (!RangeFx.Softened) Effects.Shockwave(c, r, Vfx.Accent, 0.35f);
             Game.Rig.Shake(0.45f);
         }
@@ -741,8 +838,6 @@ namespace KingLastPiece
         /// </summary>
         void WhirlGroundFx(HitWindow w, float reach)
         {
-            float intensity = RangeFx.SwingIntensity(reach);
-            reach = RangeFx.VisualReach(reach);
             float r = w.range * reach;
             Vector3 c = FlatPos;
             float spin = transform.eulerAngles.y + 60f;
@@ -750,7 +845,7 @@ namespace KingLastPiece
             {
                 Quaternion rot = Quaternion.Euler(0f, spin + k * 120f, 0f);
                 Vfx.Slash(k % 2 == 0 ? SlashFxKind.SlashA : SlashFxKind.SlashB, c + rot * Vector3.forward * (r * 0.5f) + Vector3.up * 0.25f,
-                    rot, 1.4f * reach, null, k % 2 == 0, visualIntensity: intensity);
+                    rot, 1.4f * reach, null, k % 2 == 0);
             }
         }
         /// <summary>
@@ -783,7 +878,7 @@ namespace KingLastPiece
             foreach (var fx in item.effects)
                 if (fx.kind == UpgradeKind.Flask && fx.amount > 0f) Flasks = Mathf.Min(MaxFlasks, Flasks + Mathf.RoundToInt(fx.amount));
         }
-        /// <summary>무쌍 level-up: health back to full and stamina full.</summary>
+        /// <summary>무쌍 level-up: health back to full and stamina full (the maximum health doesn't grow).</summary>
         public void OnLevelUp()
         {
             Restore(MaxHealth);
@@ -837,7 +932,8 @@ namespace KingLastPiece
             effectGuard = 0f;
         }
 
-        public void RefillForLab()
+        /// <summary>Full health and every flask back (the normal mode's next round; lab refills).</summary>
+        public void RestoreHealthAndFlasks()
         {
             Health = MaxHealth;
             Flasks = MaxFlasks;
@@ -882,6 +978,8 @@ namespace KingLastPiece
             {
                 stateTime += dt;
                 UpdateDeath();
+                CancelLightOverride();
+                CancelOrbitHeavy();
                 return;
             }
             if (Game == null) return;
@@ -891,6 +989,8 @@ namespace KingLastPiece
             {
                 // Whatever started (or resumes) play — a click on the title, a menu button — is not an attack.
                 attackHeldOver = true;
+                CancelLightOverride();
+                CancelOrbitHeavy();
                 return;
             }
             InputEnabled = !roundOver;
@@ -899,10 +999,17 @@ namespace KingLastPiece
             RefreshStats();
             if (!UsesStamina) Stamina = MaxStamina;   // the 무쌍 mode has no stamina: always full, never spent
             if (InputEnabled) ReadInput(dt);
-            else { buffer = Buffered.None; LockTarget = null; }
-            // Attack speed plays the whole attack (wind-up, swing, recovery, cancel points) faster.
-            float atkDt = state == State.Attack ? dt * EffectiveStats.attackSpeed * (atkWhirl ? WhirlTempo : 1f) : dt;
-            stateTime += atkDt;
+            else { buffer = Buffered.None; LockTarget = null; CancelLightOverride(); CancelOrbitHeavy(); }
+            // Attack speed plays ordinary attacks and the rush's wind-up/cut/recovery faster. The rush lane
+            // uses movement speed instead, so attack speed cannot change its velocity or previewed distance.
+            float atkDt = state == State.Attack ? dt * AttackSpeed * (atkWhirl ? WhirlTempo : 1f) : dt;
+            if (state == State.Attack && atk.pierce)
+            {
+                float previous = stateTime;
+                stateTime = AdvanceRushTime(dt);
+                atkDt = stateTime - previous;
+            }
+            else stateTime += atkDt;
             UpdateStamina(dt);
             UpdateDodgeCharges(dt);
             UpdateLockTarget();
@@ -941,10 +1048,16 @@ namespace KingLastPiece
             if (Game.Paused) attackHeldOver = true;
             if (attackHeldOver)
                 attackHeldOver = GameInput.LightAttack || GameInput.HeavyAttack || GameInput.LightHeld || GameInput.HeavyHeld;
+            var orbit = LightOverride as OrbitBullets;
+            var lightOver = LightOverride;
+            if (lightOver != null) UpdateLightOverride(lightOver, dt);
+            else lightOverrideHeld = lightSwallowed = false;
+            if (orbit != null) UpdateOrbitHeavy(orbit, dt);
+            else orbitHeavyHeld = false;
             if (!attackHeldOver)
             {
-                if (GameInput.LightAttack) Press(Buffered.Light);
-                if (GameInput.HeavyAttack) Press(Buffered.Heavy);
+                if (GameInput.LightAttack && lightOver == null) Press(Buffered.Light);
+                if (GameInput.HeavyAttack && orbit == null) Press(Buffered.Heavy);
             }
             if (GameInput.Dodge) Press(Buffered.Dodge);
             if (GameInput.Heal && UsesFlasks) Press(Buffered.Heal);
@@ -960,13 +1073,75 @@ namespace KingLastPiece
             if (!GameInput.HeavyHeld) heavyRefused = false;
             if (buffer == Buffered.None && !attackHeldOver)
             {
-                if (GameInput.LightHeld) Press(Buffered.Light, true);
-                else if (GameInput.HeavyHeld && !heavyRefused) Press(Buffered.Heavy, true);
+                if (GameInput.LightHeld && lightOver == null) Press(Buffered.Light, true);
+                else if (GameInput.HeavyHeld && orbit == null && !heavyRefused) Press(Buffered.Heavy, true);
             }
             if (GameInput.LockOn) ToggleLock();
 
             bufferTimer -= dt;
             if (bufferTimer <= 0f) buffer = Buffered.None;
+        }
+
+        void UpdateOrbitHeavy(OrbitBullets orbit, float dt)
+        {
+            bool live = !Game.Paused && !attackHeldOver && InputEnabled;
+            if (!live || !GameInput.HeavyHeld)
+            {
+                if (!orbitHeavyHeld) return;
+                orbitHeavyHeld = false;
+                orbit.OnHeavyReleased(!live);
+                return;
+            }
+            if (!orbitHeavyHeld)
+            {
+                orbitHeavyHeld = true;
+                orbit.OnHeavyPressed();
+            }
+            orbit.OnHeavyHeld(dt);
+        }
+
+        void CancelOrbitHeavy()
+        {
+            orbitHeavyHeld = false;
+            (LightOverride as OrbitBullets)?.OnHeavyReleased(true);
+        }
+
+        /// <summary>
+        /// The light button for <see cref="LightOverride"/>: press / hold / release follow <see cref="GameInput.LightHeld"/>.
+        /// A press while a counter is ready goes to the counter instead (ignored by the override until let go). Paused or
+        /// held over from before play, a held button is released as cancelled.
+        /// </summary>
+        void UpdateLightOverride(ILightAttackOverride over, float dt)
+        {
+            bool live = !Game.Paused && !attackHeldOver;
+            if (!live || !GameInput.LightHeld)
+            {
+                lightSwallowed = false;
+                if (!lightOverrideHeld) return;
+                lightOverrideHeld = false;
+                over.OnLightReleased(!live);
+                return;
+            }
+            if (lightOverrideHeld) { over.OnLightHeld(dt); return; }
+            if (lightSwallowed) return;
+            if (CounterReady)
+            {
+                lightSwallowed = true;
+                Press(Buffered.Light);
+                return;
+            }
+            lightOverrideHeld = true;
+            over.OnLightPressed();
+            over.OnLightHeld(dt);
+        }
+
+        /// <summary>Input stopped (death, menus, round over): a held override button is released as cancelled.</summary>
+        void CancelLightOverride()
+        {
+            lightSwallowed = false;
+            if (!lightOverrideHeld) return;
+            lightOverrideHeld = false;
+            LightOverride?.OnLightReleased(true);
         }
 
         bool TryAct()
@@ -975,12 +1150,17 @@ namespace KingLastPiece
             {
                 case Buffered.Light:
                     if (CounterReady) { StartCounter(); return true; }
-                    if (AttacksLocked) { buffer = Buffered.None; return false; }
+                    // The light button belongs to an item (only its counter press reaches here): no melee swing.
+                    if (AttacksLocked || LightOverride != null) { buffer = Buffered.None; return false; }
                     if (!FreeStamina && Stamina < 1f) return false;
                     StartAttack(false);
                     return true;
                 case Buffered.Heavy:
-                    if (HeavyDisabled || AttacksLocked) { buffer = Buffered.None; return false; }
+                    if (LightOverride is OrbitBullets || AttacksLocked)
+                    {
+                        buffer = Buffered.None;
+                        return false;
+                    }
                     // The heavy needs stamina up front: enough for the minimum charge (charged heavy) or its whole cost.
                     // Short of it the press is dropped, never kept to start once stamina comes back.
                     if (!HeavyAffordable) { buffer = Buffered.None; return false; }
@@ -1016,6 +1196,7 @@ namespace KingLastPiece
             }
             bool lowHp = Health < MaxHealth * 0.3f;
             if (lowHp && !lowHpWarned) Sfx.Play("PL_LowHP_Loop");
+            else if (!lowHp && lowHpWarned) Sfx.Stop("PL_LowHP_Loop");
             lowHpWarned = lowHp;
             bool lowSt = UsesStamina && Stamina < MaxStamina * 0.25f;
             if (lowSt && !lowStaminaWarned) Sfx.Play("UI_StaminaLow");
@@ -1096,15 +1277,26 @@ namespace KingLastPiece
                 healFx = null;
             }
             if (state == State.Charge && s != State.Charge) EndChargeFx();
+            if (s == State.Dodge || s == State.Stagger || s == State.Dead || s == State.External)
+                (LightOverride as OrbitBullets)?.CancelCharge();
             // Out of a roll that took a blow on its i-frames: the short guard.
             if (state == State.Dodge && s != State.Dodge && rollTookBlow) dodgeGuard = DodgeSuccessGuard;
             if (s == State.Dodge) rollTookBlow = false;
             if (s == State.Stagger || s == State.Counter || s == State.Dead) comboResume = -1;
             if (state == State.Attack && s != State.Attack) EndAttackHooks();
+            if (state == State.Counter && s != State.Counter) StopSwingSfx();
             bool endExternal = state == State.External && s != State.External;
             state = s;
             stateTime = 0f;
             if (endExternal) FinishExternal();
+        }
+
+        /// <summary>The Royal Throw's swing loop ends (the release, or the counter cut short).</summary>
+        void StopSwingSfx()
+        {
+            if (!swingSfx) return;
+            swingSfx = false;
+            Sfx.Stop("THR_Swing_Loop");
         }
 
         void UpdateNormal(float dt)
@@ -1127,7 +1319,9 @@ namespace KingLastPiece
             transform.position += dir * (speed * dt);
 
             // Sprinting breaks the lock-on facing, like souls games.
-            if (LockTarget != null && !IsSprinting) FaceTowards(LockTarget.FlatPos - FlatPos, 900f);
+            // With 공전 탄환 the King keeps facing his aim (the camera's forward, or the locked piece) and strafes.
+            if (LightOverride is OrbitBullets orbitAim && !IsSprinting) FaceTowards(orbitAim.AimDirection(), 900f);
+            else if (LockTarget != null && !IsSprinting) FaceTowards(LockTarget.FlatPos - FlatPos, 900f);
             else if (dir.sqrMagnitude > 0.01f) FaceTowards(dir, IsSprinting ? 900f : 720f);
 
             // Chess-piece hop while walking, leaning into the movement (bigger, faster hops when sprinting).
@@ -1287,9 +1481,33 @@ namespace KingLastPiece
         /// <summary>Pieces the rush passed through, struck all at once when its cut lands.</summary>
         readonly List<EnemyBase> rushMarked = new List<EnemyBase>();
         int ownStops;   // bit per hit window that already had its own hit-stop
+        /// <summary>Advance the authored rush clock at attack speed outside the lane, movement speed inside it.
+        /// Splitting frames at the move boundaries preserves the full dash distance even when either stat is high.</summary>
+        float AdvanceRushTime(float dt)
+        {
+            var move = atk.moves[0]; // The piercing rush has one authored lane, shared with its mark window.
+            float t = stateTime, attackRate = AttackSpeed;
+            if (t < move.start)
+            {
+                float untilStart = (move.start - t) / attackRate;
+                if (dt <= untilStart) return t + dt * attackRate;
+                t = move.start;
+                dt -= untilStart;
+            }
+            if (t < move.end)
+            {
+                float untilEnd = (move.end - t) / EffectiveStats.moveSpeed;
+                if (dt <= untilEnd) return t + dt * EffectiveStats.moveSpeed;
+                t = move.end;
+                dt -= untilEnd;
+            }
+            return t + dt * attackRate;
+        }
 
         static float ChargeMin => Mathf.Max(0f, Balance.D.player.heavyChargeMin);
         static float ChargeMax => Mathf.Max(ChargeMin + 0.01f, Balance.D.player.heavyChargeMax);
+        /// <summary>무쌍: the heavy charges ×attackSpeed^this faster [제안 - 개발 기본값] (+100% speed ≈ 1.6× faster).</summary>
+        const float MusouChargeSpeedWeight = 0.7f;
         /// <summary>The heavy's charge level: 0 at the minimum charge, 1 full.</summary>
         public float ChargeLevel => Mathf.Clamp01((chargeTime - ChargeMin) / (ChargeMax - ChargeMin));
         /// <summary>Charge feedback step reached: 0 below the minimum, 1 minimum, 2 half, 3 full.</summary>
@@ -1305,20 +1523,26 @@ namespace KingLastPiece
 
         /// <summary>
         /// Fires the charged rush at once at <paramref name="charge"/> (0–1) without charging (a follow-up rush). False when
-        /// the King can't act, the heavy is disabled or locked, or the style has no charged heavy. Its HeavyInfo has followUp set.
+        /// the King can't act, the heavy is locked, or the style has no charged heavy. Its HeavyInfo has followUp set.
         /// </summary>
-        public bool StartHeavyRush(float charge)
+        /// <param name="toward">Board direction to rush along; zero aims like a charge (the camera, or the locked piece).</param>
+        public bool StartHeavyRush(float charge, Vector3 toward = default)
         {
-            if (!CanStartAction || HeavyDisabled || AttacksLocked || !ChargesHeavy) return false;
+            if (!CanStartAction || AttacksLocked || !ChargesHeavy) return false;
             charge = Mathf.Clamp01(charge);
-            AimCharge();
+            toward.y = 0f;
+            if (toward.sqrMagnitude > 0.0001f) transform.rotation = Quaternion.LookRotation(toward);
+            else AimCharge();
             chargeTime = Mathf.Lerp(ChargeMin, ChargeMax, charge);
             chargeStep = charge >= 1f ? 3 : charge >= 0.5f ? 2 : 1;
             heavyFollowUp = true;
-            StartAttack(true, (Style ?? AttackStyles.Default).chargedHeavy(charge));
+            var build = HeavyOverride ?? (Style ?? AttackStyles.Default).chargedHeavy;
+            StartAttack(true, build(charge));
             return true;
         }
         bool heavyFollowUp;
+        /// <summary>An equipped heavy core's rush motion; null uses the current attack style.</summary>
+        public System.Func<float, AttackDef> HeavyOverride { get; set; }
 
         /// <summary>
         /// Replaces the charge / rush accent colour (body glow, sparks, step flashes, launch burst, rush streaks) by charge
@@ -1373,11 +1597,14 @@ namespace KingLastPiece
 
             // Stamina drains until the charge is full. The charge only starts with stamina for the minimum, so the minimum
             // always completes (rounding can't fizzle it); past it, running dry fires what is charged. The charge runs on
-            // real seconds (never the attack speed); an item's charge-time multiplier speeds it up or slows it down.
+            // real seconds; an item's charge-time multiplier speeds it up or slows it down, and in the 무쌍 mode the attack
+            // speed shortens it too (the many attack-speed items would otherwise leave the heavy build behind).
             bool dry = false;
             if (chargeTime < ChargeMax)
             {
                 float rate = 1f / Mathf.Max(0.05f, HeavyChargeTimeMult);
+                if (GameManager.Instance != null && GameManager.Instance.MusouItems)
+                    rate *= Mathf.Pow(Mathf.Max(0.1f, AttackSpeed), MusouChargeSpeedWeight);
                 float step = Mathf.Min(dt * rate, ChargeMax - chargeTime);
                 float cost = HeavyChargeDrain * step;
                 if (!FreeStamina)
@@ -1404,7 +1631,7 @@ namespace KingLastPiece
 
             if (chargeTime >= ChargeMin && (chargeLetGo || dry))
             {
-                var build = (Style ?? AttackStyles.Default).chargedHeavy;
+                var build = HeavyOverride ?? (Style ?? AttackStyles.Default).chargedHeavy;
                 StartAttack(true, build != null ? build(ChargeLevel) : null);
             }
         }
@@ -1431,17 +1658,47 @@ namespace KingLastPiece
             Effects.Sparks(FlatPos + around + Vector3.up * 0.1f, ChargeAccent(chargeStep), chargeStep >= 3 ? 2 : 1, 2.5f + 2f * level);
         }
 
-        /// <summary>Feedback as the charge passes the minimum (it can fire), the half and the full charge.</summary>
+        /// <summary>
+        /// Feedback as the charge passes the minimum (it can fire), the half and the full charge.
+        /// 무쌍: rippling shockwaves instead of the flat disc - one, two, then three rings, each step wider.
+        /// </summary>
         void ChargeStepFx(int step)
         {
             Sfx.Play("PL_Dodge_Recharge", FlatPos);
             Flash(ChargeAccent(step) * (1f + 0.4f * step), 0.08f);
-            Effects.Shockwave(FlatPos, 0.8f + 0.5f * step, ChargeAccent(step), 0.25f);
+            bool ripples = ItemVfx.Enabled;
+            if (ripples) StartCoroutine(ChargeRipples(step));
+            else Effects.Shockwave(FlatPos, 0.8f + 0.5f * step, ChargeAccent(step), 0.25f);
             if (step < 3) return;
             Sfx.Play("IMP_BoardRipple", FlatPos);
-            Effects.Wave(FlatPos, 2.6f, Color.white, 0.5f);
+            // Full charge: the white pressure burst (the normal look's white wave); 무쌍 draws it with the pack ring.
+            if (ripples) ItemFx.Play("vfx_Shockwave_01", FlatPos, Color.white, FullChargeBoomSize * AttackRange, gap: 0f);
+            else Effects.Wave(FlatPos, 2.6f, Color.white, 0.5f);
             Effects.Sparks(transform.position + Vector3.up * 1.4f, ChargeAccent(step), 16, 5f);
             Game.Rig.Kick(0.15f);
+        }
+
+        // Charge ripples (무쌍): seconds between rings, ring size at the first step and per further step, growth of each
+        // following ring, how far their tint is washed toward white (the dark charge red vanished on the board), and the
+        // full charge's white burst. All sizes are × the King's attack range. [제안 - 개발 기본값]
+        const float ChargeRippleGap = 0.1f, ChargeRippleSize = 1.1f, ChargeRippleStep = 0.45f, ChargeRippleSpread = 0.3f;
+        const float ChargeRippleWhite = 0.45f, FullChargeBoomSize = 2.6f;
+        /// <summary>Size of the rush's launch ring (무쌍) at no charge and the extra at full charge, × attack range.</summary>
+        const float LaunchRingSize = 0.7f, LaunchRingCharge = 0.4f;
+
+        /// <summary>
+        /// As many shockwave rings as the charge step, a tenth of a second apart, each wider than the last; their size
+        /// follows the King's attack range.
+        /// </summary>
+        System.Collections.IEnumerator ChargeRipples(int step)
+        {
+            Color tint = Color.Lerp(ChargeAccent(step), Color.white, ChargeRippleWhite);
+            float size = (ChargeRippleSize + ChargeRippleStep * (step - 1)) * AttackRange;
+            for (int i = 0; i < step; i++)
+            {
+                ItemFx.Play("vfx_Shockwave_01", FlatPos, tint, size * (1f + ChargeRippleSpread * i), gap: 0.03f);
+                if (i + 1 < step) yield return new WaitForSeconds(ChargeRippleGap);
+            }
         }
 
         /// <summary>Lane and cut the rush would make if released now (clamped to the board edge, where the King stops).</summary>
@@ -1452,7 +1709,7 @@ namespace KingLastPiece
             Vector3 fwd = transform.forward;
             fwd.y = 0f;
             fwd.Normalize();
-            float reach = EffectiveStats.attackRange;
+            float reach = AttackRange;
             rushPreview.Show(FlatPos, fwd,
                 BoardLimited(FlatPos, fwd, AttackStyles.RushDistance(ChargeLevel) * RushLengthMult),
                 BoardLimited(FlatPos, fwd, AttackStyles.RushDistance(1f) * RushLengthMult),
@@ -1482,11 +1739,18 @@ namespace KingLastPiece
         {
             float c = atk.charge;
             Flash(ChargeAccent(rushTintStep) * 1.8f, 0.1f);
-            Effects.Shockwave(FlatPos, 1.4f + c, ChargeAccent(rushTintStep), 0.3f);
+            // 무쌍: one shockwave ring at the feet instead of the flat disc.
+            if (ItemVfx.Enabled)
+                ItemFx.Play("vfx_Shockwave_01", FlatPos, ChargeAccent(rushTintStep),
+                    (LaunchRingSize + LaunchRingCharge * c) * AttackRange, gap: 0.03f);
+            else Effects.Shockwave(FlatPos, 1.4f + c, ChargeAccent(rushTintStep), 0.3f);
             Vfx.StepDust(FlatPos, -transform.forward);
             Effects.Sparks(FlatPos + Vector3.up * 0.15f, ChargeAccent(rushTintStep), 8 + Mathf.RoundToInt(10f * c), 6f);
             Game.Rig.Surge(0.55f + 0.45f * c);
         }
+
+        /// <summary>How far the rush's wind streaks are washed from the charge colour toward white in the 무쌍 mode.</summary>
+        const float RushStreakPale = 0.5f;
 
         /// <summary>While the rush moves: wind streaks around the path, a cut line on the board, dense afterimages, a wide view.</summary>
         void RushTrailFx(Vector3 from, Vector3 to, float dt)
@@ -1499,18 +1763,22 @@ namespace KingLastPiece
             Vector3 dir = step / moved;
             Quaternion along = Quaternion.LookRotation(dir);
             Vector3 side = Vector3.Cross(Vector3.up, dir);
-            var streak = MaterialLib.Emissive(ChargeAccent(rushTintStep), 2.5f);
+            // 무쌍: the tier colour washed most of the way to white, so the streaks read as pale red wind, not solid red bars.
+            Color accent = ChargeAccent(rushTintStep);
+            var streak = ItemVfx.Enabled
+                ? MaterialLib.Emissive(Color.Lerp(accent, Color.white, RushStreakPale), 1.6f)
+                : MaterialLib.Emissive(accent, 2.5f);
             int streaks = 2 + Mathf.RoundToInt(2f * atk.charge);
             for (int k = 0; k < streaks; k++)
             {
                 float off = Random.Range(0.45f, 1.3f) * (Random.value < 0.5f ? -1f : 1f);
                 Vector3 at = Vector3.Lerp(from, to, Random.value) + side * off + Vector3.up * Random.Range(0.25f, 2.1f);
-                PieceFactory.Part(PrimitiveType.Cube, null, at, new Vector3(0.035f, 0.035f, Mathf.Max(0.7f, moved * 2.2f)), streak, along.eulerAngles)
+                PieceFactory.FxPart(PrimitiveType.Cube, null, at, new Vector3(0.035f, 0.035f, Mathf.Max(0.7f, moved * 2.2f)), streak, along.eulerAngles)
                     .gameObject.AddComponent<FadeSink>().life = 0.16f;
             }
             // The blade's line on the board: a thin ivory scar along the dash that fades a moment later.
             var scar = MaterialLib.Transparent(new Color(0.97f, 0.96f, 0.93f, 0.6f), new Color(0.5f, 0.5f, 0.48f));
-            PieceFactory.Part(PrimitiveType.Cube, null, (from + to) * 0.5f + Vector3.up * 0.04f, new Vector3(0.14f, 0.01f, moved + 0.05f), scar, along.eulerAngles)
+            PieceFactory.FxPart(PrimitiveType.Cube, null, (from + to) * 0.5f + Vector3.up * 0.04f, new Vector3(0.14f, 0.01f, moved + 0.05f), scar, along.eulerAngles)
                 .gameObject.AddComponent<FadeSink>().life = 0.55f;
         }
 
@@ -1532,9 +1800,9 @@ namespace KingLastPiece
                 Vector3 to = e.FlatPos - FlatPos;
                 float d = to.magnitude;
                 if (d < 0.01f) return false;
-                if (first.WouldHit(FlatPos, to, e.FlatPos, e.Radius, EffectiveStats.attackRange, Motion)) return false;  // hit 1 already reaches someone
+                if (first.WouldHit(FlatPos, to, e.FlatPos, e.Radius, AttackRange, Motion)) return false;  // hit 1 already reaches someone
                 // The dash reach shrinks and grows with the attack range, like the hits themselves.
-                if (d > style.gapCloserMaxRange * EffectiveStats.attackRange + e.Radius) continue;
+                if (d > style.gapCloserMaxRange * AttackRange + e.Radius) continue;
                 // With input, only dash at a piece roughly where the player is pointing.
                 float limit = input.sqrMagnitude > 0.01f ? GapInputAngle : GapAngle;
                 if (LockTarget != null ? e != LockTarget : Vector3.Angle(preferred, to) > limit) continue;
@@ -1555,7 +1823,7 @@ namespace KingLastPiece
         bool TryFindAssistDirection(Vector3 preferred, out Vector3 best)
         {
             best = Vector3.zero;
-            float range = Mathf.Clamp(atk.Reach * EffectiveStats.attackRange + 0.6f, AssistMinRange, AssistMaxRange);
+            float range = Mathf.Clamp(atk.Reach * AttackRange + 0.6f, AssistMinRange, AssistMaxRange);
             assistNearby.Clear();
             foreach (var e in Game.Enemies)
                 if (e != null && !e.IsDead && e.Targetable && (e.FlatPos - FlatPos).magnitude <= range + e.Radius)
@@ -1583,7 +1851,7 @@ namespace KingLastPiece
                 int hits = 0;
                 float off = 0f;
                 foreach (var e in Game.Enemies)
-                    if (e != null && !e.IsDead && e.Targetable && atk.WouldHit(FlatPos, c, e.FlatPos, e.Radius, EffectiveStats.attackRange, Motion))
+                    if (e != null && !e.IsDead && e.Targetable && atk.WouldHit(FlatPos, c, e.FlatPos, e.Radius, AttackRange, Motion))
                     {
                         hits++;
                         off += Vector3.Angle(c, e.FlatPos - FlatPos);
@@ -1667,7 +1935,7 @@ namespace KingLastPiece
 
             // Root motion from move segments (stronger / weaker with the motion's dynamism). The gap-closer and the rush
             // cover exact distances; the rush goes through pieces instead of stopping at them.
-            float dyn = Motion, reach = EffectiveStats.attackRange * atkRangeMul;
+            float dyn = Motion, reach = AttackRange * atkRangeMul;
             // The heavy rush covers its exact distance (× the rush-length multiplier: items, and the range in the 무쌍 mode).
             float lunge = atk.pierce ? (atk.heavy ? RushLengthMult : 1f) : atkIsGapCloser ? 1f : dyn;
             Vector3 sweptFrom = FlatPos;
@@ -1684,8 +1952,9 @@ namespace KingLastPiece
             if (atk.pierce)
             {
                 ClampToBoard();
-                if (t <= atk.LastHit) RushTrailFx(sweptFrom, FlatPos, dt);
-                else Afterimages(dt, 0.06f, HeavyGhost);
+                if (t <= atk.LastHit || (FlatPos - sweptFrom).sqrMagnitude > 0.0001f)
+                    RushTrailFx(sweptFrom, FlatPos, DeltaTime);
+                else Afterimages(DeltaTime, 0.06f, HeavyGhost);
             }
 
             BodyPose authoredPose = atk.pose.Eval(t), pose = Dynamic(authoredPose, dyn);
@@ -1697,15 +1966,16 @@ namespace KingLastPiece
             }
             ApplyPose(pose);
 
-            // Endless slash visuals compress growth; hit areas and the ground range marker retain the true reach.
+            // Slash visuals grow with the true reach (the attack range), at full opacity, like the hit areas.
             if (atk.cues != null)
                 foreach (var cue in atk.cues)
                     if (prevT < cue.time && t >= cue.time)
                     {
                         Sfx.Play(cue.sfx, FlatPos);
+                        float vis = cue.maxReach > 0f ? Mathf.Min(reach, cue.maxReach) : reach;
                         Vfx.Slash(cue.kind, transform.position + Vector3.up * cue.height, transform.rotation * Quaternion.Euler(0f, cue.yaw, cue.roll),
-                            cue.scale * RangeFx.VisualReach(reach), SlashTint ?? (cue.gold ? Vfx.Accent : (Color?)null), cue.mirror,
-                            cue.lifeScale > 0f ? cue.lifeScale : 1f, visualIntensity: RangeFx.SwingIntensity(reach));
+                            cue.scale * vis, SlashTint ?? (cue.gold ? SwingAccent : (Color?)null), cue.mirror,
+                            cue.lifeScale > 0f ? cue.lifeScale : 1f);
                     }
 
             bool trail = t >= atk.FirstHit - 0.07f && t <= atk.LastHit + 0.03f;
@@ -1716,7 +1986,7 @@ namespace KingLastPiece
             for (int i = 0; i < atk.hits.Length; i++)
             {
                 var w = atk.hits[i];
-                if (t < w.start || t > w.end + 0.02f) continue;
+                if (t < w.start || (t > w.end + 0.02f && (!atk.pierce || prevT > w.end))) continue;
                 if (!windowStarted[i])
                 {
                     windowStarted[i] = true;
@@ -1727,20 +1997,24 @@ namespace KingLastPiece
                     Sfx.Play(w.sfx, impactCenter);
                     if (w.fx != SlashFxKind.None)
                         Vfx.Slash(w.fx, transform.position + Vector3.up * w.fxHeight, transform.rotation * Quaternion.Euler(0f, w.fxYaw, 0f),
-                            w.fxScale * RangeFx.VisualReach(reach), SlashTint ?? (w.fxGold ? Vfx.Accent : (Color?)null), w.fxFlip,
-                            visualIntensity: RangeFx.SwingIntensity(reach));
+                            w.fxScale * reach, SlashTint ?? (w.fxGold ? SwingAccent : (Color?)null), w.fxFlip);
                     // Ground range marker (translucent black/white arc) shows the attack's real reach: the same centre and
                     // radius DoHits uses, sweeping over the window's real duration (attack speed plays it faster).
                     if (w.slash)
                         SlashFx.Spawn(hitCenter, transform.forward, w.range * reach * 0.82f,
-                            w.sweepFrom, w.sweepTo, (w.end - w.start) / Mathf.Max(0.1f, EffectiveStats.attackSpeed), new Color(1f, 0.82f, 0.45f));
+                            w.sweepFrom, w.sweepTo, (w.end - w.start) / Mathf.Max(0.1f, AttackSpeed), new Color(1f, 0.82f, 0.45f));
+                    if (w.rangeFill) RangeFill(w.range * reach, reach);
                     if (w.kick > 0f) Game.Rig.Kick(w.kick * dyn);
                     if (w.dust) Vfx.Dust(impactCenter, impactRadius);
-                    // White sparks thrown up all around the strike area.
-                    for (int k = 0; k < w.sparkRing; k++)
+                    // White sparks (the combo rank's tint in 무쌍) thrown up all around the strike area.
+                    if (w.sparkRing > 0)
                     {
-                        Vector3 around = Quaternion.Euler(0f, Random.value * 360f, 0f) * Vector3.forward * (impactRadius * Random.Range(0.2f, 0.95f));
-                        Effects.Sparks(impactCenter + around + Vector3.up * 0.2f, Vfx.Accent, 1, 6f);
+                        Color sparkTint = SwingAccent;
+                        for (int k = 0; k < w.sparkRing; k++)
+                        {
+                            Vector3 around = Quaternion.Euler(0f, Random.value * 360f, 0f) * Vector3.forward * (impactRadius * Random.Range(0.2f, 0.95f));
+                            Effects.Sparks(impactCenter + around + Vector3.up * 0.2f, sparkTint, 1, 6f);
+                        }
                     }
                     if (w.impact)
                     {
@@ -1754,7 +2028,7 @@ namespace KingLastPiece
                     if (!w.mark && rushMarked.Count > 0) StrikeMarked(w, i);
                 }
                 // Marking stops when the window ends (a later window strikes what was marked).
-                if (w.mark && t > w.end) continue;
+                if (w.mark && t > w.end && prevT > w.end) continue;
                 if (w.sparkTrail)
                 {
                     // Spread evenly over the window: the same shower at any frame rate or attack speed.
@@ -1762,7 +2036,7 @@ namespace KingLastPiece
                     int owed = Mathf.RoundToInt(wp * SparkTrailCount) - sparksEmitted[i];
                     if (owed > 0)
                     {
-                        Effects.Sparks(crownTrail.transform.position, Vfx.Accent, owed, 6f);
+                        Effects.Sparks(crownTrail.transform.position, SwingAccent, owed, 6f);
                         sparksEmitted[i] += owed;
                     }
                 }
@@ -1777,13 +2051,39 @@ namespace KingLastPiece
             }
         }
 
+        /// <summary>NamuFX Slash_B laid flat: its arc radius per unit of scale (the whip: range 2.8 at scale 1.7).</summary>
+        const float FlatSlashRadiusPerScale = 1.65f;
+        /// <summary>Range-filling sweeps a grown attack range adds at most (one per this much range past the cap).</summary>
+        const int RangeFillMaxLayers = 3;
+        const float RangeFillRangeStep = 0.5f, RangeFillHeight = 0.3f;
+
+        /// <summary>
+        /// A grown attack range (무쌍 range items): the window's own slash stays near the King (<see cref="FxCue.maxReach"/>),
+        /// and low sweeps laid on the board fill the reach out to its real edge (<paramref name="radius"/>), so the effect
+        /// covers the area that is actually struck instead of floating far out as thin arcs. Nothing at the normal range.
+        /// </summary>
+        void RangeFill(float radius, float reach)
+        {
+            float cap = AttackStyles.RushXMaxReach;
+            if (reach <= cap) return;
+            int layers = Mathf.Clamp(Mathf.CeilToInt((reach - cap) / RangeFillRangeStep), 1, RangeFillMaxLayers);
+            float inner = radius * (cap / reach), outer = radius * 0.95f;
+            Color tint = SlashTint ?? SwingAccent;
+            for (int k = 1; k <= layers; k++)
+            {
+                float r = Mathf.Lerp(inner, outer, k / (float)layers);
+                Vfx.Slash(SlashFxKind.SlashB, transform.position + Vector3.up * RangeFillHeight, transform.rotation,
+                    r / FlatSlashRadiusPerScale, tint, mirror: (k & 1) == 0, lifeScale: 1.1f);
+            }
+        }
+
         /// <param name="sweptFrom">Where the King stood before this frame's root motion (a marking window sweeps the whole way).</param>
         void DoHits(HitWindow w, int index, HashSet<EnemyBase> already, float progress, Vector3 sweptFrom)
         {
             int hitCount = 0;
             // Attack range scales the reach (and how far ahead the hit is centred); the pipeline the damage.
-            float range = w.range * EffectiveStats.attackRange * atkRangeMul, damage = WindowBaseDamage(w);
-            Vector3 center = FlatPos + transform.forward * (w.forward * EffectiveStats.attackRange * atkRangeMul);
+            float range = w.range * AttackRange * atkRangeMul, damage = WindowBaseDamage(w);
+            Vector3 center = FlatPos + transform.forward * (w.forward * AttackRange * atkRangeMul);
             scratch.Clear();
             scratch.AddRange(Game.Enemies);
             foreach (var e in scratch)
@@ -1851,7 +2151,7 @@ namespace KingLastPiece
             rushMarked.Add(e);
             Vector3 at = e.Visual.position + Vector3.up * 1.0f;
             e.Flash(new Color(1.8f, 1.8f, 1.7f), 0.07f);
-            Effects.Sparks(at, Vfx.Accent, 6, 6f);
+            Effects.Sparks(at, SwingAccent, 6, 6f);
             Vfx.Burst(SlashFxKind.SlashC, at, Quaternion.LookRotation(transform.forward), 0.55f, Vfx.Ivory, "flare");
             Game.Rig.Shake(0.12f);
         }
@@ -1861,12 +2161,13 @@ namespace KingLastPiece
         {
             float damage = WindowBaseDamage(w);
             int hitCount = 0;
+            Color cutTint = SwingAccent;
             foreach (var e in rushMarked)
             {
                 if (e == null || e.IsDead) continue;
                 Vector3 at = e.Visual.position + Vector3.up * 1.0f;
                 Vfx.SlashFollowing(SlashFxKind.SlashD, at, Quaternion.LookRotation(transform.forward) * Quaternion.Euler(0f, 0f, Random.Range(-40f, 40f)),
-                    1.3f / 3f, Vfx.Accent, e.Visual, Random.value < 0.5f);
+                    1.3f / 3f, cutTint, e.Visual, Random.value < 0.5f);
                 if (Strike(e, w, damage, transform.forward)) hitCount++;
             }
             rushMarked.Clear();
@@ -2026,7 +2327,55 @@ namespace KingLastPiece
 
         // ---------------------------------------------------------------- perfect dodge
 
-        bool InJustWindow => state == State.Dodge && stateTime <= JustWindow;
+        bool InJustWindowAgainst(EnemyBase attacker) => state == State.Dodge && stateTime <= JustWindowAgainst(attacker);
+
+        /// <summary>A pawn's thrust is quick and comes from all around: its perfect-dodge window is this much wider
+        /// [제안 - 개발 기본값].</summary>
+        public const float PawnJustWindowScale = 1.5f;
+        /// <summary>The perfect-dodge window against <paramref name="attacker"/> (a pawn's is wider).</summary>
+        public static float JustWindowAgainst(EnemyBase attacker) =>
+            JustWindow * (attacker != null && attacker.Type == PieceType.Pawn ? PawnJustWindowScale : 1f);
+
+        /// <summary>A roll's auto-steer carries the King out of a pawn's thrust before it arrives: a pass this close still
+        /// counts as rolled through (a perfect dodge in its window) [제안 - 개발 기본값].</summary>
+        public const float PawnNearMissMargin = 1.1f;
+        /// <summary>How close a blow that missed must have come to count as a near miss (a perfect dodge in the window).</summary>
+        public static float NearMissMarginAgainst(EnemyBase attacker) =>
+            attacker != null && attacker.Type == PieceType.Pawn ? PawnNearMissMargin : NearMissMargin;
+
+        /// <summary>
+        /// A pawn's blow is held this long before it lands [제안 - 개발 기본값]: a roll pressed inside it still counts as a
+        /// perfect dodge (a slightly late press), otherwise the blow lands as usual at its end. 0.07 s so a press up to
+        /// ~0.05 s late is caught at any frame rate (the press is read on the next frame).
+        /// </summary>
+        public const float LateDodgeGrace = 0.07f;
+        struct HeldBlow { public EnemyBase attacker; public float damage, poise, at; public bool phantom; }
+        readonly List<HeldBlow> heldBlows = new List<HeldBlow>(4);
+        bool landingHeldBlow;
+
+        /// <summary>Lands or forgives the pawn blows held by <see cref="LateDodgeGrace"/> (per frame).</summary>
+        void UpdateHeldBlows()
+        {
+            for (int i = heldBlows.Count - 1; i >= 0; i--)
+            {
+                var b = heldBlows[i];
+                if (b.attacker == null || IsDead) { heldBlows.RemoveAt(i); continue; }
+                // Rolled (or pressed the roll, which starts this frame) after the blow arrived: forgiven as a perfect dodge.
+                bool rolled = state == State.Dodge && stateTime <= Time.time - b.at + 0.0001f;
+                bool rolling = state == State.Normal && buffer == Buffered.Dodge && DodgeCharges > 0;
+                if (rolled || rolling)
+                {
+                    heldBlows.RemoveAt(i);
+                    TriggerJustDodge(b.attacker, b.phantom);
+                    continue;
+                }
+                if (Time.time - b.at < LateDodgeGrace) continue;
+                heldBlows.RemoveAt(i);
+                landingHeldBlow = true;
+                TakeHitFrom(b.attacker, b.damage, b.poise, b.phantom);
+                landingHeldBlow = false;
+            }
+        }
 
         /// <summary>
         /// An enemy attack reached the King. Handles perfect dodges before normal damage. <paramref name="phantom"/>: the
@@ -2034,14 +2383,29 @@ namespace KingLastPiece
         /// </summary>
         public bool TakeHitFrom(EnemyBase attacker, float damage, float poiseDamage, bool phantom = false)
         {
-            if (InJustWindow && IsInvulnerable)
+            // A gimmick rook's slow push can't be perfect-dodged (the roll's i-frames still avoid it).
+            if (InJustWindowAgainst(attacker) && IsInvulnerable && !attacker.IsFormationGimmick)
             {
                 TriggerJustDodge(attacker, phantom);
                 return false;
             }
+            // A pawn's blow on a King who isn't rolling waits a moment for a late roll (see LateDodgeGrace).
+            if (!landingHeldBlow && attacker.Type == PieceType.Pawn && state != State.Dodge && !IsInvulnerable && !IsDead)
+            {
+                heldBlows.Add(new HeldBlow { attacker = attacker, damage = damage, poise = poiseDamage, at = Time.time, phantom = phantom });
+                return true;
+            }
             // An ordinary roll taking the blow on its i-frames earns the short guard once it ends.
             if (state == State.Dodge && IsInvulnerable && perfectGuard <= 0f) rollTookBlow = true;
             pendingAttacker = attacker;
+            // All enemy strikes, including phantoms and bosses, enter here after their outgoing damage multipliers.
+            if (MusouEnemyTuning.Enabled)
+            {
+                damage *= MusouEnemyTuning.DamageMultiplier;
+                if (IsCharging || (state == State.Attack && atk != null && atk.heavy) ||
+                    (LightOverride is OrbitBullets volley && volley.IsCharging))
+                    damage *= MusouEnemyTuning.ChargingDamageMultiplier;
+            }
             bool hit = TakeHit(damage, poiseDamage, attacker.transform.position);
             pendingAttacker = null;
             return hit;
@@ -2049,6 +2413,8 @@ namespace KingLastPiece
 
         /// <summary>The piece whose blow is being taken (for <see cref="ItemEffect.OnTakeHit"/>; null for blows without one).</summary>
         EnemyBase pendingAttacker;
+        /// <summary>The piece whose blow last hurt the King (null: none yet, or a blow without one) — the run log's cause of death.</summary>
+        public EnemyBase LastAttacker { get; private set; }
 
         /// <summary>Lab: a perfect dodge as if <paramref name="attacker"/>'s blow had just been rolled through.</summary>
         public void DebugPerfectDodge(EnemyBase attacker)
@@ -2069,7 +2435,7 @@ namespace KingLastPiece
         /// <summary>An enemy attack (or a phantom of it) narrowly missed the King.</summary>
         public void NotifyNearMiss(EnemyBase attacker, bool phantom = false)
         {
-            if (InJustWindow) TriggerJustDodge(attacker, phantom);
+            if (InJustWindowAgainst(attacker)) TriggerJustDodge(attacker, phantom);
         }
 
         void TriggerJustDodge(EnemyBase attacker, bool phantom = false)
@@ -2110,7 +2476,7 @@ namespace KingLastPiece
         bool BossCounterIsRanged(float distance, float bossRadius, float kingRadius)
         {
             var first = (Style ?? AttackStyles.Default).lights[0];
-            float reach = (first.hits.Length > 0 ? first.hits[0].range : 2.4f) * EffectiveStats.attackRange;
+            float reach = (first.hits.Length > 0 ? first.hits[0].range : 2.4f) * AttackRange;
             return distance - bossRadius - kingRadius > reach * Balance.D.counter.closeRangeRatio;
         }
         bool bossCounter, bossRangedCounter, bossWaveReleased, closeStruck, closeEchoDone;
@@ -2281,7 +2647,7 @@ namespace KingLastPiece
         void CloseCounterArea(EnemyBase primary)
         {
             var c = Balance.D.counter;
-            float radius = c.closeAreaRadius * EffectiveStats.attackRange;
+            float radius = c.closeAreaRadius * AttackRange;
             foreach (var e in Game.Enemies.ToArray())
             {
                 if (e == null || e == primary || e.IsDead || !e.Targetable) continue;
@@ -2426,6 +2792,7 @@ namespace KingLastPiece
                     // Hurl it outward.
                     counterReleased = true;
                     ThrowCount++;
+                    StopSwingSfx();
                     Sfx.Play("THR_Release", FlatPos);
                     Sfx.Play("THR_Fly", counterTarget.transform.position + Vector3.up);
                     Vector3 dir = counterTarget.FlatPos - FlatPos;
@@ -2494,14 +2861,15 @@ namespace KingLastPiece
             {
                 Health = 1f;
                 lastHurtAt = Time.time;
-                ComboCounter = 0;   // a blow taken breaks the combo
+                BreakCombo();   // a blow taken breaks the combo
                 return true;
             }
             Health -= taken;
             if (taken > 0f)
             {
                 lastHurtAt = Time.time;   // health regeneration pauses after a blow
-                ComboCounter = 0;         // and the combo breaks
+                BreakCombo();             // and the combo breaks
+                LastAttacker = pendingAttacker;
             }
             Game.ReportPlayerDamage(taken);
             Flash(new Color(2f, 0.1f, 0.05f), 0.15f);
@@ -2520,6 +2888,7 @@ namespace KingLastPiece
                 IsDead = true;
                 LockTarget = null;
                 Sfx.Play("PL_Death");
+                Sfx.Stop("PL_LowHP_Loop");
                 transform.rotation = Quaternion.LookRotation(-away);
                 deathAway = away;
                 deathForce = Mathf.Clamp(damage / 18f, 0.8f, 2.5f);
@@ -2541,5 +2910,23 @@ namespace KingLastPiece
             }
             return true;
         }
+    }
+
+    /// <summary>
+    /// An item that takes over the light attack button (<see cref="PlayerController.LightOverride"/>). Called from the
+    /// King's input read, before the effects tick, only while play takes input. Check
+    /// <see cref="PlayerController.CanStartAction"/> / <see cref="PlayerController.AttacksLocked"/> yourself.
+    /// </summary>
+    public interface ILightAttackOverride
+    {
+        /// <summary>The button went down (followed by <see cref="OnLightHeld"/> the same frame).</summary>
+        void OnLightPressed();
+        /// <summary>Every frame the button stays down, the press frame included.</summary>
+        void OnLightHeld(float dt);
+        /// <summary>
+        /// The button came up (<paramref name="cancelled"/> false), or input stopped while it was down — pause, menus, round
+        /// over, death (true: don't fire).
+        /// </summary>
+        void OnLightReleased(bool cancelled);
     }
 }

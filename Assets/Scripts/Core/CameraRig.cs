@@ -20,6 +20,7 @@ namespace KingLastPiece
 
         PlayerController player;
         float yaw, pitch = 22f, shake, kick, surge, surgeTarget, baseFov = -1f, rangeZoom = 1f;
+        float shoulder, shoulderTarget, aimZoom, aimZoomTarget;
         Vector3 focus;
 
         public void Init(Camera cam, PlayerController p)
@@ -43,6 +44,16 @@ namespace KingLastPiece
 
         /// <summary>Speed rush: the view widens toward <paramref name="amount"/> (0..1) while it's called, then eases back.</summary>
         public void Surge(float amount) => surgeTarget = Mathf.Max(surgeTarget, amount);
+
+        /// <summary>
+        /// Ranged aim framing, called every frame it applies: <paramref name="shift"/> (0..1) slides the view a little over
+        /// the King's right shoulder, <paramref name="zoom"/> (0..1) narrows it (a charge). Both ease back when not called.
+        /// </summary>
+        public void Aim(float shift, float zoom)
+        {
+            shoulderTarget = Mathf.Max(shoulderTarget, Mathf.Clamp01(shift));
+            aimZoomTarget = Mathf.Max(aimZoomTarget, Mathf.Clamp01(zoom));
+        }
 
         /// <summary>Fixed camera used by automated captures.</summary>
         public bool UseOverride { get; set; }
@@ -101,7 +112,7 @@ namespace KingLastPiece
             float zoomTarget = 1f;
             if (game != null && game.IsEndless && state != GameManager.GameState.Title)
             {
-                float range = player.EffectiveStats.attackRange;
+                float range = player.AttackRange;
                 zoomTarget = Mathf.Max(1f + RangeZoomPerRange * Mathf.Clamp(range - RangeZoomFrom, 0f, RangeZoomSpan),
                                        1f + 0.5f * Mathf.Max(0f, player.ModelScale - 1f));
             }
@@ -111,8 +122,14 @@ namespace KingLastPiece
             if (state == GameManager.GameState.Title)
                 focusTarget += Quaternion.Euler(0f, yaw, 0f) * TitleFocusOffset;
             focus = Vector3.Lerp(focus, focusTarget, 1f - Mathf.Exp(-12f * dt));
+            shoulder = Mathf.Lerp(shoulder, playing ? shoulderTarget : 0f, 1f - Mathf.Exp(-6f * dt));
+            aimZoom = Mathf.Lerp(aimZoom, playing ? aimZoomTarget : 0f, 1f - Mathf.Exp(-5f * dt));
+            shoulderTarget = aimZoomTarget = 0f;
             Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
-            Vector3 pos = focus - rot * Vector3.forward * (state == GameManager.GameState.Title ? TitleDistance : Distance * rangeZoom);
+            Vector3 aimFocus = focus + rot * new Vector3(0.55f * shoulder, 0.15f * shoulder, 0f);
+            float distance = state == GameManager.GameState.Title ? TitleDistance
+                : Distance * rangeZoom * (1f - 0.08f * shoulder - 0.12f * aimZoom);
+            Vector3 pos = aimFocus - rot * Vector3.forward * distance;
 
             if (lockT != null)
             {
@@ -125,7 +142,7 @@ namespace KingLastPiece
             kick = Mathf.MoveTowards(kick, 0f, dt * 3.5f);
             surge = Mathf.Lerp(surge, surgeTarget, 1f - Mathf.Exp(-22f * dt));
             surgeTarget = Mathf.MoveTowards(surgeTarget, 0f, dt * 3f);
-            Cam.fieldOfView = baseFov - 9f * kick * kick + 9f * surge;
+            Cam.fieldOfView = baseFov - 9f * kick * kick + 9f * surge - 7f * aimZoom;
             Vector3 offset = shake > 0f ? Random.insideUnitSphere * (shake * 0.35f) : Vector3.zero;
             transform.SetPositionAndRotation(pos + offset, rot);
         }
