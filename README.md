@@ -33,7 +33,7 @@
 | 소스 코드 | 이 저장소 (`Assets/Scripts`, `Assets/Resources`, `ProjectSettings`, `Packages`) |
 | 설계 및 구현 문서 | [설계 및 구현 문서](Docs/설계_및_구현_문서.md), [발표자료 PPTX](Docs/Presentation/KING_LastPiece_졸업작품.pptx) |
 | 실행 파일 패키지 | [Release v1.0.0](https://github.com/kimbongjun79/KING-Last-Piece/releases/tag/v1.0.0) — `KING_The_Last_Piece_Windows_v1.0.0.zip` (Windows 64-bit, 압축 해제 후 `KING.exe`) |
-| 시연 동영상 | [KLP_Promo_Gameplay_KR.mp4](https://github.com/kimbongjun79/KING-Last-Piece/releases/download/v1.0.0/KLP_Promo_Gameplay_KR.mp4) (2분 1초, 1080p, Release v1.0.0 첨부) |
+| 시연 동영상 | [KLP_Promo_Gameplay_KR.mp4](https://github.com/kimbongjun79/KING-Last-Piece/releases/download/v1.0.0/KLP_Promo_Gameplay_KR.mp4) (2분 27초, 1080p, Release v1.0.0 첨부) |
 
 ## 프로젝트 소개
 
